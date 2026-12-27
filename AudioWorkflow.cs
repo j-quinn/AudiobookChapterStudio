@@ -31,8 +31,6 @@ public sealed class AudioWorkflow
 
     private const decimal AccessPointSeekMargin = 0.001m;
 
-    private const decimal ChapterDurationTolerance = 0.5m;
-
     private static readonly CultureInfo Invariant =
         CultureInfo.InvariantCulture;
 
@@ -455,9 +453,19 @@ public sealed class AudioWorkflow
                     "FFmpeg was not found.");
         }
 
+        var verifier = new OutputVerifier(
+            ffmpeg,
+            ffprobe,
+            settings,
+            message => Report(message));
+
         if (settings.Operation == Operation.RestoreMetadata)
         {
-            await RestoreExistingAsync(preview, token);
+            await RestoreExistingAsync(
+                preview,
+                verifier,
+                token);
+
             return;
         }
 
@@ -515,7 +523,8 @@ public sealed class AudioWorkflow
             Report("Standard chapter seeking enabled.");
         }
 
-        List<ChapterJob> jobs = CreatePlan(source);
+        List<ChapterJob> jobs =
+            ChapterPlanner.CreatePlan(source, settings);
 
         foreach (var book in jobs.GroupBy(x => x.Book))
         {
@@ -631,7 +640,7 @@ public sealed class AudioWorkflow
                     $"track {job.Track}/{job.TrackTotal}: " +
                     Path.GetFileName(job.Destination));
 
-                bool valid = await TryResumeAsync(
+                bool valid = await verifier.TryResumeAsync(
                     job.Destination,
                     expectedCodec,
                     job.Chapter.Duration,
@@ -732,13 +741,13 @@ public sealed class AudioWorkflow
                     encodeMp3,
                     token);
 
-                await VerifyOutputAsync(
+                await verifier.VerifyOutputAsync(
                     result,
                     expectedCodec,
                     job.Chapter.Duration,
                     job.Tags,
                     expectedBitrate,
-                    ChapterDurationTolerance,
+                    OutputVerifier.ChapterDurationTolerance,
                     token);
 
                 token.ThrowIfCancellationRequested();
@@ -888,248 +897,6 @@ public sealed class AudioWorkflow
             token);
 
         Report("Audio decoder preflight passed.");
-    }
-
-    // ============================================================
-    // BOOK AND CHAPTER PLANNING
-    // ============================================================
-
-    private List<ChapterJob> CreatePlan(
-        MediaInfo source)
-    {
-        List<Chapter> chapters = source.Chapters
-            .OrderBy(x => x.Start)
-            .ToList();
-
-        List<int> starts = GetBookStarts(chapters);
-
-        string[] customTitles =
-            string.IsNullOrWhiteSpace(settings.BookTitles)
-                ? Array.Empty<string>()
-                : settings.BookTitles
-                    .Split('|')
-                    .Select(x => x.Trim())
-                    .ToArray();
-
-        if (customTitles.Length != 0 &&
-            customTitles.Length != starts.Count)
-        {
-            throw new ArgumentException(
-                "Supply one title for each book.");
-        }
-
-        var jobs = new List<ChapterJob>();
-
-        for (int b = 0; b < starts.Count; b++)
-        {
-            int first = starts[b] - 1;
-
-            int endExclusive =
-                b + 1 < starts.Count
-                    ? starts[b + 1] - 1
-                    : chapters.Count;
-
-            int count = endExclusive - first;
-
-            string bookTitle;
-
-            if (customTitles.Length > 0)
-            {
-                bookTitle = customTitles[b];
-            }
-            else if (starts.Count == 1)
-            {
-                bookTitle = source.Tags.GetValueOrDefault(
-                    "album",
-                    Path.GetFileNameWithoutExtension(
-                        settings.Input));
-            }
-            else
-            {
-                bookTitle = chapters[first].Title;
-            }
-
-            string folder = Path.Combine(
-                settings.Output,
-                $"Book {b + 1} - {FileNameHelper.SafeName(bookTitle, 100)}");
-
-            int digits = Math.Max(
-                2,
-                count.ToString(Invariant).Length);
-
-            string extension =
-                settings.Operation == Operation.M4b
-                    ? ".m4b"
-                    : ".mp3";
-
-            for (int i = first; i < endExclusive; i++)
-            {
-                int track = i - first + 1;
-
-                Chapter chapter = chapters[i];
-
-                if (chapter.Start < 0 ||
-                    chapter.Duration <= 0)
-                {
-                    throw new InvalidDataException(
-                        $"Invalid chapter boundary at entry {i + 1}.");
-                }
-
-                string title = string.IsNullOrWhiteSpace(
-                    chapter.Title)
-                        ? $"Chapter {track}"
-                        : chapter.Title;
-
-                // Existing filename generation is unchanged.
-                string filename =
-                    track.ToString(
-                        $"D{digits}",
-                        Invariant) +
-                    " - " +
-                    FileNameHelper.SafeName(title, 140) +
-                    extension;
-
-                var tags = new Dictionary<string, string>(
-                    source.Tags,
-                    StringComparer.OrdinalIgnoreCase)
-                {
-                    ["title"] = title,
-                    ["album"] = bookTitle,
-                    ["track"] = $"{track}/{count}",
-                    ["sort_album"] = bookTitle
-                };
-
-                if (tags.ContainsKey("grouping"))
-                {
-                    string series = tags.GetValueOrDefault(
-                        "SERIES",
-                        "");
-
-                    tags["grouping"] =
-                        string.IsNullOrWhiteSpace(series)
-                            ? bookTitle
-                            : $"{series}, Book #{b + 1}";
-                }
-
-                foreach (string key in new[]
-                {
-                    "PART",
-                    "SERIES-PART",
-                    "MOVEMENT"
-                })
-                {
-                    if (tags.ContainsKey(key))
-                    {
-                        tags[key] =
-                            (b + 1).ToString(Invariant);
-                    }
-                }
-
-                if (tags.ContainsKey("SUBTITLE"))
-                {
-                    tags["SUBTITLE"] = bookTitle;
-                }
-
-                jobs.Add(new ChapterJob(
-                    b + 1,
-                    track,
-                    count,
-                    chapter,
-                    Path.Combine(folder, filename),
-                    tags));
-            }
-        }
-
-        return jobs;
-    }
-
-    private List<int> GetBookStarts(
-        List<Chapter> chapters)
-    {
-        if (!string.IsNullOrWhiteSpace(
-            settings.BookStarts))
-        {
-            var manual = settings.BookStarts
-                .Split(',')
-                .Select(x => int.Parse(
-                    x.Trim(),
-                    Invariant))
-                .ToList();
-
-            if (manual[0] != 1 ||
-                manual.Any(x =>
-                    x < 1 || x > chapters.Count))
-            {
-                throw new ArgumentException(
-                    "Book starts must begin with 1 and " +
-                    "remain within the chapter list.");
-            }
-
-            for (int i = 1; i < manual.Count; i++)
-            {
-                if (manual[i] <= manual[i - 1])
-                {
-                    throw new ArgumentException(
-                        "Book starts must be strictly increasing.");
-                }
-            }
-
-            return manual;
-        }
-
-        var result = new List<int> { 1 };
-
-        string currentTitle =
-            chapters[0].Title.Trim();
-
-        // Detect title tracks followed by numbered chapter 1,
-        // preceded by the matching end-of-book marker.
-
-        for (int i = 2; i < chapters.Count; i++)
-        {
-            if (!Regex.IsMatch(
-                chapters[i].Title,
-                @"^\s*1[.:]\s"))
-            {
-                continue;
-            }
-
-            string opening =
-                chapters[i - 1].Title.Trim();
-
-            string closing =
-                chapters[i - 2].Title.Trim();
-
-            bool matched =
-                !string.IsNullOrWhiteSpace(opening) &&
-                !Regex.IsMatch(opening, @"^\s*\d") &&
-                closing.Equals(
-                    "End of " + currentTitle,
-                    StringComparison.OrdinalIgnoreCase);
-
-            if (!matched)
-            {
-                throw new InvalidDataException(
-                    $"Ambiguous book boundary at entry {i + 1}. " +
-                    "Enter explicit book starting entries.");
-            }
-
-            result.Add(i);
-
-            currentTitle = opening;
-        }
-
-        if (result.Count > 1 &&
-            !chapters[^1].Title.Trim().Equals(
-                "End of " + currentTitle,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidDataException(
-                "Final book closing marker did not match. " +
-                "Enter explicit book starting entries.");
-        }
-
-        return result;
     }
 
     // ============================================================
@@ -1546,114 +1313,6 @@ public sealed class AudioWorkflow
     }
 
     // ============================================================
-    // RESUME VALIDATION
-    // ============================================================
-
-    private async Task<bool> TryResumeAsync(
-        string path,
-        string expectedCodec,
-        decimal expectedDuration,
-        Dictionary<string, string> expectedTags,
-        int? expectedBitrate,
-        CancellationToken token)
-    {
-        if (!settings.Resume || !File.Exists(path))
-            return false;
-
-        try
-        {
-            await VerifyOutputAsync(
-                path,
-                expectedCodec,
-                expectedDuration,
-                expectedTags,
-                expectedBitrate,
-                ChapterDurationTolerance,
-                token);
-
-            // Fully decode existing MP3 files to detect
-            // corrupted or undecodable audio.
-            //
-            // Do not require decoding of M4B stream-copy
-            // outputs because the selected FFmpeg build
-            // may not support their original codec.
-
-            if (expectedCodec.Equals(
-                "mp3",
-                StringComparison.OrdinalIgnoreCase))
-            {
-                await VerifyMp3DecodeAsync(path, token);
-            }
-
-            Report(
-                $"Existing file verified: " +
-                Path.GetFileName(path));
-
-            return true;
-        }
-        catch (Exception ex)
-            when (
-                ex is InvalidDataException ||
-                ex is ToolFailureException ||
-                ex is JsonException ||
-                ex is FormatException ||
-                ex is OverflowException)
-        {
-            token.ThrowIfCancellationRequested();
-
-            Report(
-                $"Existing file failed validation: " +
-                Path.GetFileName(path));
-
-            Report(ex.Message);
-
-            if (!settings.Overwrite)
-            {
-                throw new InvalidDataException(
-                    $"Existing output failed validation:" +
-                    Environment.NewLine +
-                    path +
-                    Environment.NewLine +
-                    Environment.NewLine +
-                    "The file has not been modified. " +
-                    "Enable overwrite to replace invalid files.",
-                    ex);
-            }
-
-            Report(
-                "Overwrite enabled. " +
-                "This file will be regenerated.");
-
-            return false;
-        }
-    }
-
-    private async Task VerifyMp3DecodeAsync(
-        string path,
-        CancellationToken token)
-    {
-        var args = new[]
-        {
-            "-hide_banner",
-            "-nostdin",
-            "-v", "error",
-            "-xerror",
-            "-abort_on", "empty_output",
-            "-i", path,
-            "-map", "0:a:0",
-            "-f", "null",
-            "-"
-        };
-
-        await ExternalProcessRunner.RunAsync(
-            ffmpeg,
-            args,
-            token);
-
-        Report("MP3 decoding integrity verified.");
-    }
-
-    // ============================================================
     // METADATA RESTORATION
     // ============================================================
 
@@ -1695,6 +1354,7 @@ public sealed class AudioWorkflow
 
     private async Task RestoreExistingAsync(
         bool preview,
+        OutputVerifier verifier,
         CancellationToken token)
     {
         string m4bRoot =
@@ -1888,12 +1548,12 @@ public sealed class AudioWorkflow
             // Preserve the original tolerance for
             // externally converted MP3 files.
 
-            VerifyCodec(
+            OutputVerifier.VerifyCodec(
                 mp3Info,
                 "mp3",
                 item.Mp3);
 
-            VerifyDuration(
+            verifier.VerifyDuration(
                 mp3Info,
                 source.Duration,
                 Math.Max(3m, source.Duration * 0.015m),
@@ -1908,7 +1568,7 @@ public sealed class AudioWorkflow
                 // Compare the tagged output to the
                 // original converted MP3 duration.
 
-                skip = await TryResumeAsync(
+                skip = await verifier.TryResumeAsync(
                     item.Output,
                     "mp3",
                     mp3Info.Duration,
@@ -1990,13 +1650,13 @@ public sealed class AudioWorkflow
                     item.Source.Tags,
                     token);
 
-                await VerifyOutputAsync(
+                await verifier.VerifyOutputAsync(
                     temporary,
                     "mp3",
                     item.Mp3Info.Duration,
                     item.Source.Tags,
                     null,
-                    ChapterDurationTolerance,
+                    OutputVerifier.ChapterDurationTolerance,
                     token);
 
                 token.ThrowIfCancellationRequested();
@@ -2058,156 +1718,8 @@ public sealed class AudioWorkflow
         }
 
     // ============================================================
-    // OUTPUT VERIFICATION
-    // ============================================================
-
-    private async Task VerifyOutputAsync(
-        string path,
-        string expectedCodec,
-        decimal expectedDuration,
-        Dictionary<string, string> expectedTags,
-        int? expectedBitrate,
-        decimal durationTolerance,
-        CancellationToken token)
-    {
-        MediaInfo actual =
-            await MediaProbe.ProbeAsync(ffprobe, path, token);
-
-        VerifyCodec(
-            actual,
-            expectedCodec,
-            path);
-
-        VerifyDuration(
-            actual,
-            expectedDuration,
-            durationTolerance,
-            path);
-
-        if (expectedBitrate.HasValue)
-        {
-            VerifyBitrate(
-                actual,
-                expectedBitrate.Value,
-                path);
-        }
-
-        VerifyTags(
-            actual,
-            expectedTags,
-            path);
-    }
-
-    private static void VerifyCodec(
-        MediaInfo actual,
-        string expectedCodec,
-        string path)
-    {
-        if (!actual.Codec.Equals(
-                expectedCodec,
-                StringComparison.OrdinalIgnoreCase) ||
-            actual.Duration <= 0)
-        {
-            throw new InvalidDataException(
-                $"Invalid audio output: {path}. " +
-                $"Expected codec {expectedCodec}, " +
-                $"received {actual.Codec}.");
-        }
-    }
-
-    private void VerifyDuration(
-        MediaInfo actual,
-        decimal expectedDuration,
-        decimal tolerance,
-        string path)
-    {
-        if (expectedDuration <= 0)
-        {
-            throw new InvalidDataException(
-                $"Invalid expected duration for {path}.");
-        }
-
-        decimal difference = Math.Abs(
-            actual.Duration - expectedDuration);
-
-        if (difference > tolerance)
-        {
-            throw new InvalidDataException(
-                $"Duration mismatch in {path}. " +
-                $"Expected {expectedDuration:F3}s, " +
-                $"received {actual.Duration:F3}s. " +
-                $"Difference: {difference:F3}s. " +
-                $"Allowed difference: {tolerance:F3}s.");
-        }
-
-        Report(
-            $"Duration verified: " +
-            $"{actual.Duration:F3}s " +
-            $"(difference: {difference:F3}s)");
-    }
-
-    private void VerifyBitrate(
-        MediaInfo actual,
-        int expectedKbps,
-        string path)
-    {
-        if (!actual.AudioBitrate.HasValue)
-        {
-            throw new InvalidDataException(
-                $"Unable to verify MP3 bitrate: {path}");
-        }
-
-        long expectedBps = expectedKbps * 1000L;
-
-        long actualBps = actual.AudioBitrate.Value;
-
-        // Permit small reporting variations while
-        // preventing mixed output bitrates.
-
-        long tolerance = Math.Max(
-            2000L,
-            expectedBps / 100L);
-
-        if (Math.Abs(actualBps - expectedBps) > tolerance)
-        {
-            throw new InvalidDataException(
-                $"Bitrate mismatch in {path}. " +
-                $"Expected {expectedKbps} kbps, " +
-                $"received {actualBps / 1000.0:F1} kbps.");
-        }
-    }
-
-    private static void VerifyTags(
-        MediaInfo actual,
-        Dictionary<string, string> expected,
-        string path)
-    {
-        // Verify the same required metadata fields
-        // as the previous application version.
-
-        foreach (string tag in new[]
-        {
-            "title",
-            "album",
-            "track"
-        })
-        {
-            if (!expected.TryGetValue(
-                    tag, out var expectedValue) ||
-                !actual.Tags.TryGetValue(
-                    tag, out var actualValue) ||
-                !string.Equals(
-                    expectedValue,
-                    actualValue,
-                    StringComparison.Ordinal))
-            {
-                throw new InvalidDataException(
-                    $"Metadata verification failed: " +
-                    $"{tag} in {path}");
-            }
-        }
-    }
-
+// METADATA ARGUMENTS
+// ============================================================
     private static void AddTags(
         List<string> args,
         Dictionary<string, string> tags)
