@@ -70,7 +70,7 @@ public sealed class AudioWorkflow
         string interval,
         CancellationToken token)
     {
-        string json = await RunToolAsync(
+        string json = await ExternalProcessRunner.RunAsync(
             ffprobe,
             new[]
             {
@@ -430,7 +430,8 @@ public sealed class AudioWorkflow
 
         Report("Reading audiobook metadata...");
 
-        MediaInfo source = await ProbeAsync(
+        MediaInfo source = await MediaProbe.ProbeAsync(
+            ffprobe,
             settings.Input,
             token);
 
@@ -715,7 +716,7 @@ public sealed class AudioWorkflow
     {
         Report($"Checking FFmpeg build: {ffmpeg}");
 
-        string decoders = await RunToolAsync(
+        string decoders = await ExternalProcessRunner.RunAsync(
             ffmpeg,
             new[]
             {
@@ -774,7 +775,7 @@ public sealed class AudioWorkflow
             "-"
         });
 
-        await RunToolAsync(
+        await ExternalProcessRunner.RunAsync(
             ffmpeg,
             args,
             token);
@@ -1431,7 +1432,7 @@ public sealed class AudioWorkflow
             destination
         });
 
-        await RunToolAsync(
+        await ExternalProcessRunner.RunAsync(
             ffmpeg,
             args,
             token);
@@ -1537,7 +1538,7 @@ public sealed class AudioWorkflow
             "-"
         };
 
-        await RunToolAsync(
+        await ExternalProcessRunner.RunAsync(
             ffmpeg,
             args,
             token);
@@ -1579,7 +1580,7 @@ public sealed class AudioWorkflow
             output
         });
 
-        await RunToolAsync(
+        await ExternalProcessRunner.RunAsync(
             ffmpeg,
             args,
             token);
@@ -1751,10 +1752,10 @@ public sealed class AudioWorkflow
                 $"Checking {Path.GetFileName(item.Mp3)}");
 
             MediaInfo source =
-                await ProbeAsync(item.M4b, token);
+                await MediaProbe.ProbeAsync(ffprobe, item.M4b, token);
 
             MediaInfo mp3Info =
-                await ProbeAsync(item.Mp3, token);
+                await MediaProbe.ProbeAsync(ffprobe, item.Mp3, token);
 
             // Preserve the original tolerance for
             // externally converted MP3 files.
@@ -1898,144 +1899,6 @@ public sealed class AudioWorkflow
     }
 
     // ============================================================
-    // FFPROBE
-    // ============================================================
-
-    private async Task<MediaInfo> ProbeAsync(
-        string path,
-        CancellationToken token)
-    {
-        string json = await RunToolAsync(
-            ffprobe,
-            new[]
-            {
-                "-v", "error",
-                "-show_format",
-                "-show_streams",
-                "-show_chapters",
-                "-of", "json",
-                path
-            },
-            token);
-
-        using var document =
-            JsonDocument.Parse(json);
-
-        JsonElement root =
-            document.RootElement;
-
-        var tags = new Dictionary<string, string>(
-            StringComparer.OrdinalIgnoreCase);
-
-        decimal duration = 0;
-
-        if (root.TryGetProperty(
-            "format", out var format))
-        {
-            if (format.TryGetProperty(
-                "duration", out var d))
-            {
-                decimal.TryParse(
-                    d.ToString(),
-                    NumberStyles.Float,
-                    Invariant,
-                    out duration);
-            }
-
-            if (format.TryGetProperty(
-                "tags", out var t))
-            {
-                foreach (var property in t.EnumerateObject())
-                {
-                    tags[property.Name] =
-                        property.Value.ToString();
-                }
-            }
-        }
-
-        string codec = "";
-
-        string audioProfile = "";
-
-        long? audioBitrate = null;
-
-        if (root.TryGetProperty(
-            "streams", out var streams))
-        {
-            foreach (var stream in streams.EnumerateArray())
-            {
-                if (stream.TryGetProperty(
-                        "codec_type", out var type) &&
-                    type.GetString() == "audio" &&
-                    stream.TryGetProperty(
-                        "codec_name", out var name))
-                {
-                    codec = name.GetString() ?? "";
-
-                    if (stream.TryGetProperty(
-                        "profile", out var profile))
-                    {
-                        audioProfile = profile.ToString();
-                    }
-
-                    if (stream.TryGetProperty(
-                        "bit_rate", out var bitRateValue))
-                    {
-                        if (long.TryParse(
-                            bitRateValue.ToString(),
-                            NumberStyles.Integer,
-                            Invariant,
-                            out long parsedBitrate))
-                        {
-                            audioBitrate = parsedBitrate;
-                        }
-                    }
-
-                    break;
-                }
-            }
-        }
-
-        var chapters = new List<Chapter>();
-
-        if (root.TryGetProperty(
-            "chapters", out var chapterList))
-        {
-            foreach (var c in chapterList.EnumerateArray())
-            {
-                string title = "";
-
-                if (c.TryGetProperty("tags", out var ct) &&
-                    ct.TryGetProperty("title", out var titleValue))
-                {
-                    title = titleValue.ToString();
-                }
-
-                decimal start = decimal.Parse(
-                    c.GetProperty("start_time").ToString(),
-                    Invariant);
-
-                decimal end = decimal.Parse(
-                    c.GetProperty("end_time").ToString(),
-                    Invariant);
-
-                chapters.Add(new Chapter(
-                    title,
-                    start,
-                    end));
-            }
-        }
-
-        return new MediaInfo(
-            codec,
-            duration,
-            tags,
-            chapters,
-            audioBitrate,
-            audioProfile);
-    }
-
-    // ============================================================
     // OUTPUT VERIFICATION
     // ============================================================
 
@@ -2049,7 +1912,7 @@ public sealed class AudioWorkflow
         CancellationToken token)
     {
         MediaInfo actual =
-            await ProbeAsync(path, token);
+            await MediaProbe.ProbeAsync(ffprobe, path, token);
 
         VerifyCodec(
             actual,
@@ -2239,96 +2102,5 @@ public sealed class AudioWorkflow
                 message,
                 completed,
                 total));
-    }
-
-    // ============================================================
-    // EXTERNAL PROCESS EXECUTION
-    // ============================================================
-
-    private static async Task<string> RunToolAsync(
-        string executable,
-        IEnumerable<string> arguments,
-        CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-
-        var info = new ProcessStartInfo
-        {
-            FileName = executable,
-
-            UseShellExecute = false,
-            CreateNoWindow = true,
-
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-
-            WorkingDirectory =
-                AppContext.BaseDirectory
-        };
-
-        foreach (string argument in arguments)
-        {
-            info.ArgumentList.Add(argument);
-        }
-
-        using var process = new Process
-        {
-            StartInfo = info
-        };
-
-        if (!process.Start())
-        {
-            throw new InvalidOperationException(
-                $"Unable to start {executable}");
-        }
-
-        Task<string> stdout =
-            process.StandardOutput.ReadToEndAsync();
-
-        Task<string> stderr =
-            process.StandardError.ReadToEndAsync();
-
-        try
-        {
-            await process.WaitForExitAsync(token);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                // Process already terminated.
-            }
-
-            await process.WaitForExitAsync();
-
-            await Task.WhenAll(stdout, stderr);
-
-            throw;
-        }
-
-        string output = await stdout;
-        string error = await stderr;
-
-        token.ThrowIfCancellationRequested();
-
-        if (process.ExitCode != 0)
-        {
-            throw new ToolFailureException(
-                executable,
-                process.ExitCode,
-                error);
-        }
-
-        return output;
     }
 }
