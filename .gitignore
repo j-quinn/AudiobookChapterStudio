@@ -1,0 +1,37 @@
+# .NET build outputs
+bin/
+obj/
+TestResults/
+
+# Visual Studio local settings
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Local configuration
+*.local.json
+
+# Logs
+*.log
+
+# Temporary audio processing directories
+.audiobook-work-*/
+.tagging-work-*/
+
+# Audio files
+*.m4b
+*.m4a
+*.mp3
+*.flac
+*.wav
+*.aac
+
+# External FFmpeg executables
+ffmpeg.exe
+ffprobe.exe
+
+# Windows temporary files
+Thumbs.db
+Desktop.ini
