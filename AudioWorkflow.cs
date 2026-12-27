@@ -1395,10 +1395,40 @@ public sealed class AudioWorkflow
             "*.mp3",
             SearchOption.AllDirectories);
 
-        if (m4bs.Length == 0 || mp3s.Length == 0)
+        if (m4bs.Length == 0)
         {
             throw new InvalidDataException(
-                "No matching input audio files were found.");
+                "No M4B files found in the Original M4B directory." +
+                Environment.NewLine +
+                $"Directory searched: {m4bRoot}" +
+                Environment.NewLine +
+                "Select a directory containing the original " +
+                "individual M4B chapter files.");
+        }
+
+        if (mp3s.Length == 0)
+        {
+            bool sharedDirectory =
+                string.IsNullOrWhiteSpace(
+                    settings.Mp3Directory);
+
+            string message = sharedDirectory
+                ? "No MP3 files found. Select the Existing MP3 directory."
+                : "No MP3 files found in the selected Existing MP3 directory.";
+
+            string explanation = sharedDirectory
+                ? "The Existing MP3 directory was left blank, " +
+                  "so the application searched the Original M4B directory."
+                : "The selected directory contains no MP3 files.";
+
+            throw new InvalidDataException(
+                message +
+                Environment.NewLine +
+                explanation +
+                Environment.NewLine +
+                $"Directory searched: {mp3Root}" +
+                Environment.NewLine +
+                "Select the directory containing the corresponding MP3 files.");
         }
 
         var relativeIndex =
