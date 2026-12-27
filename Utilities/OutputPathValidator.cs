@@ -9,7 +9,8 @@ internal static class OutputPathValidator
     internal static void ValidateOutputPaths(
         WorkflowSettings settings,
         IEnumerable<string> paths,
-        bool checkOriginalFile = true)
+        bool checkOriginalFile = true,
+        bool allowExistingFiles = false)
     {
         var seen = new HashSet<string>(
             StringComparer.OrdinalIgnoreCase);
@@ -41,12 +42,13 @@ internal static class OutputPathValidator
 
             if (File.Exists(fullPath) &&
                 !settings.Overwrite &&
-                !settings.Resume)
+                !settings.Resume &&
+                !allowExistingFiles)
             {
                 throw new IOException(
                     $"Output already exists: {path}" +
                     Environment.NewLine +
-                    "Enable resume to validate existing files, " +
+                    "Enable resume to skip existing files, " +
                     "or enable overwrite to replace them.");
             }
         }

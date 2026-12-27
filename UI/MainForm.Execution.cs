@@ -23,10 +23,8 @@ public sealed partial class MainForm
 
         if (!preview && overwrite.Checked)
         {
-            string warning = resume.Checked
-                ? "Validated existing output files will be kept. " +
-                  "Files that fail validation may be replaced. Continue?"
-                : "Existing output files may be replaced. Continue?";
+            string warning =
+                "Existing output files may be replaced. Continue?";
 
             var answer = MessageBox.Show(
                 warning,
@@ -48,8 +46,9 @@ public sealed partial class MainForm
             Convert.ToInt32(bitrate.SelectedItem ?? 128),
             ffmpegPath.Text.Trim(),
             overwrite.Checked,
-            resume.Checked
-        );
+            resume.Checked,
+            verifyExisting.Checked
+            );
 
         var runCancellation = new CancellationTokenSource();
 
@@ -117,9 +116,16 @@ public sealed partial class MainForm
 
             operationFinished = true;
 
-            statusLabel.Text = preview
-                ? "Preview completed successfully. No files modified."
-                : "Operation completed successfully.";
+            if (preview)
+            {
+                statusLabel.Text = workflow.PreviewHasWarnings
+                    ? "Preview completed. Existing output conflicts detected."
+                    : "Preview completed successfully. No files modified.";
+            }
+            else
+            {
+                statusLabel.Text = "Operation completed successfully.";
+            }
 
             progress.Value = preview ? 0 : 100;
         }

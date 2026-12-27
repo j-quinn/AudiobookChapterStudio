@@ -27,6 +27,8 @@ public sealed class AudioWorkflow
 
     private bool useUsacAccessPoints;
 
+    public bool PreviewHasWarnings { get; private set; }
+
     private const decimal AccessPointSeekMargin = 0.001m;
 
     private const decimal ChapterDurationTolerance = 0.5m;
@@ -287,10 +289,15 @@ public sealed class AudioWorkflow
     }
 
     private void ReportPreviewOutcome(
-    int total,
-    int existing)
+        int total,
+        int existing)
     {
         int missing = total - existing;
+
+        PreviewHasWarnings =
+            existing > 0 &&
+            !settings.Resume &&
+            !settings.Overwrite;
 
         Report("");
         Report("----- PREVIEW SUMMARY -----");
@@ -307,27 +314,40 @@ public sealed class AudioWorkflow
             $"Overwrite: " +
             (settings.Overwrite ? "Enabled" : "Disabled"));
 
+        Report(
+            $"Verify existing files: " +
+            (settings.VerifyExistingFiles
+                ? "Enabled"
+                : "Disabled"));
+
         Report("");
         Report("Expected outcome:");
 
-        if (settings.Resume)
+        if (PreviewHasWarnings)
         {
             Report(
-                $"  Validate {existing} existing files.");
+                "  Processing will be blocked.");
 
             Report(
-                "  Skip existing files that pass validation.");
+                $"  {existing} existing files conflict " +
+                "with the requested output.");
 
-            if (settings.Overwrite)
+            Report(
+                "  Enable Resume to skip existing files.");
+
+            Report(
+                "  Enable Overwrite to replace existing files.");
+        }
+        else if (settings.Resume)
+        {
+            if (settings.VerifyExistingFiles)
             {
                 Report(
-                    "  Regenerate existing files that fail validation.");
+                    $"  Validate {existing} existing files.");
 
                 Report(
-                    $"  Process {missing} missing files.");
-            }
-            else
-            {
+                    "  Skip existing files that pass validation.");
+
                 Report(
                     $"  Process {missing} missing files " +
                     "if validation succeeds.");
@@ -335,6 +355,15 @@ public sealed class AudioWorkflow
                 Report(
                     "  Stop before processing if an existing " +
                     "file fails validation.");
+            }
+            else
+            {
+                Report(
+                    $"  Skip {existing} existing files " +
+                    "without verification.");
+
+                Report(
+                    $"  Process {missing} missing files.");
             }
         }
         else if (settings.Overwrite)
@@ -355,7 +384,12 @@ public sealed class AudioWorkflow
         }
 
         Report("");
-        Report("PREVIEW COMPLETED SUCCESSFULLY.");
+
+        Report(
+            PreviewHasWarnings
+                ? "PREVIEW COMPLETED WITH WARNINGS."
+                : "PREVIEW COMPLETED SUCCESSFULLY.");
+
         Report("No files were created or modified.");
     }
 
@@ -386,6 +420,20 @@ public sealed class AudioWorkflow
         bool preview,
         CancellationToken token)
     {
+        PreviewHasWarnings = false;
+
+        if (settings.Overwrite && settings.Resume)
+        {
+            throw new InvalidOperationException(
+                "Overwrite and Resume cannot both be enabled.");
+        }
+
+        if (settings.VerifyExistingFiles && !settings.Resume)
+        {
+            throw new InvalidOperationException(
+                "Existing-file verification requires Resume.");
+        }
+
         recoveredTracks = 0;
 
         accessPointTracks = 0;
@@ -481,7 +529,8 @@ public sealed class AudioWorkflow
 
         OutputPathValidator.ValidateOutputPaths(
             settings,
-            jobs.Select(x => x.Destination));
+            jobs.Select(x => x.Destination),
+            allowExistingFiles: preview);
 
         int existingCount = jobs.Count(
             x => File.Exists(x.Destination));
@@ -493,17 +542,23 @@ public sealed class AudioWorkflow
             Report(
                 $"Existing output files: {existingCount}");
 
-            if (settings.Overwrite)
+            if (settings.VerifyExistingFiles)
             {
                 Report(
+                    "Existing-file verification enabled.");
+
+                Report(
                     "Valid output files will be skipped. " +
-                    "Invalid files may be replaced.");
+                    "Invalid files will stop processing.");
             }
             else
             {
                 Report(
-                    "Valid output files will be skipped. " +
-                    "Invalid files will stop processing.");
+                    "Existing-file verification disabled.");
+
+                Report(
+                    "Existing output files will be skipped " +
+                    "without verification.");
             }
         }
 
@@ -548,8 +603,10 @@ public sealed class AudioWorkflow
             ? settings.Bitrate
             : null;
 
-        // Validate existing files before creating new outputs.
-        var verifiedExisting = new HashSet<string>(
+        // Identify existing files that should be skipped.
+        // Verify them only when requested.
+
+        var existingToSkip = new HashSet<string>(
             StringComparer.OrdinalIgnoreCase);
 
         if (settings.Resume)
@@ -562,6 +619,12 @@ public sealed class AudioWorkflow
 
                 if (!File.Exists(job.Destination))
                     continue;
+
+                if (!settings.VerifyExistingFiles)
+                {
+                    existingToSkip.Add(job.Destination);
+                    continue;
+                }
 
                 Report(
                     $"Validating existing book {job.Book}, " +
@@ -578,24 +641,39 @@ public sealed class AudioWorkflow
 
                 if (valid)
                 {
-                    verifiedExisting.Add(job.Destination);
+                    existingToSkip.Add(job.Destination);
                 }
             }
 
-            Report(
-                $"Resume validation completed: " +
-                $"{verifiedExisting.Count} verified existing tracks.");
+            if (settings.VerifyExistingFiles)
+            {
+                Report(
+                    $"Resume validation completed: " +
+                    $"{existingToSkip.Count} verified existing tracks.");
+            }
+            else
+            {
+                Report(
+                    $"Resume scan completed: " +
+                    $"{existingToSkip.Count} existing tracks " +
+                    "will be skipped without verification.");
+            }
         }
 
-        int skipped = verifiedExisting.Count;
+        int skipped = existingToSkip.Count;
         int created = 0;
 
         if (skipped == jobs.Count)
         {
             Report(
-                "All output tracks already exist and passed validation.",
+                settings.VerifyExistingFiles
+                    ? "All output tracks already exist and passed validation."
+                    : "All output tracks already exist. Verification was not requested.");
+
+            ReportChapterCompletion(
                 jobs.Count,
-                jobs.Count);
+                created,
+                skipped);
 
             return;
         }
@@ -619,10 +697,15 @@ public sealed class AudioWorkflow
 
                 ChapterJob job = jobs[i];
 
-                if (verifiedExisting.Contains(job.Destination))
+                if (existingToSkip.Contains(job.Destination))
                 {
+                    string skipMessage =
+                        settings.VerifyExistingFiles
+                            ? "Skipped verified file: "
+                            : "Skipped unverified file: ";
+
                     Report(
-                        $"Skipped verified file: " +
+                        skipMessage +
                         Path.GetFileName(job.Destination),
                         i + 1,
                         jobs.Count);
@@ -691,17 +774,41 @@ public sealed class AudioWorkflow
 
         CleanupStage(stage);
 
+        ReportChapterCompletion(
+            jobs.Count,
+            created,
+            skipped);
+    }
+
+    private void ReportChapterCompletion(
+        int total,
+        int created,
+        int skipped)
+    {
+        int skippedVerified =
+            settings.VerifyExistingFiles ? skipped : 0;
+
+        int skippedUnverified =
+            settings.VerifyExistingFiles ? 0 : skipped;
+
         Report(
             "Operation completed successfully.",
-            jobs.Count,
-            jobs.Count);
+            total,
+            total);
 
-        Report($"Total tracks: {jobs.Count}");
+        Report($"Total tracks: {total}");
         Report($"Newly processed tracks: {created}");
-        Report($"Skipped verified tracks: {skipped}");
+
+        Report(
+            $"Skipped verified tracks: {skippedVerified}");
+
+        Report(
+            $"Skipped unverified tracks: {skippedUnverified}");
+
         Report(
             $"Tracks converted using verified USAC access points: " +
             $"{accessPointTracks}");
+
         Report(
             $"Tracks recovered by retry or fallback: " +
             $"{recoveredTracks}");
@@ -1702,7 +1809,8 @@ public sealed class AudioWorkflow
         OutputPathValidator.ValidateOutputPaths(
             settings,
             matches.Select(x => x.Output),
-            checkOriginalFile: false);
+            checkOriginalFile: false,
+            allowExistingFiles: preview);
 
         Report(
             $"Matched {matches.Count} MP3 files " +
@@ -1716,6 +1824,11 @@ public sealed class AudioWorkflow
                 x => File.Exists(x.Output));
 
             Report($"Existing tagged output files: {existing}");
+
+            Report(
+                settings.VerifyExistingFiles
+                    ? "Existing-file verification enabled."
+                    : "Existing-file verification disabled.");
         }
 
         if (preview)
@@ -1737,6 +1850,8 @@ public sealed class AudioWorkflow
         // Preflight and cache media information before
         // writing any new tagged outputs.
 
+        int skippedUnverified = 0;
+
         var prepared = new List<(
             string Mp3,
             string Output,
@@ -1747,6 +1862,19 @@ public sealed class AudioWorkflow
         foreach (var item in matches)
         {
             token.ThrowIfCancellationRequested();
+
+            if (settings.Resume &&
+                !settings.VerifyExistingFiles &&
+                File.Exists(item.Output))
+            {
+                skippedUnverified++;
+
+                Report(
+                    $"Skipped unverified file: " +
+                    Path.GetFileName(item.Output));
+
+                continue;
+            }
 
             Report(
                 $"Checking {Path.GetFileName(item.Mp3)}");
@@ -1774,6 +1902,7 @@ public sealed class AudioWorkflow
             bool skip = false;
 
             if (settings.Resume &&
+                settings.VerifyExistingFiles &&
                 File.Exists(item.Output))
             {
                 // Compare the tagged output to the
@@ -1796,15 +1925,24 @@ public sealed class AudioWorkflow
                 skip));
         }
 
-        int skipped = prepared.Count(x => x.Skip);
+        int skippedVerified =
+            prepared.Count(x => x.Skip);
+
+        int skipped =
+            skippedVerified + skippedUnverified;
+
         int restored = 0;
 
-        if (skipped == prepared.Count)
+        if (skipped == matches.Count)
         {
             Report(
-                "All tagged output files already passed validation.",
+                "All tagged output files already exist.");
+
+            ReportRestorationCompletion(
                 matches.Count,
-                matches.Count);
+                restored,
+                skippedVerified,
+                skippedUnverified);
 
             return;
         }
@@ -1831,7 +1969,7 @@ public sealed class AudioWorkflow
                     Report(
                         $"Skipped verified file: " +
                         Path.GetFileName(item.Output),
-                        i + 1,
+                        skippedUnverified + i + 1,
                         prepared.Count);
 
                     continue;
@@ -1839,7 +1977,7 @@ public sealed class AudioWorkflow
 
                 Report(
                     $"Restoring {Path.GetFileName(item.Mp3)}",
-                    i,
+                    skippedUnverified + i,
                     prepared.Count);
 
                 string temporary = Path.Combine(
@@ -1875,7 +2013,7 @@ public sealed class AudioWorkflow
 
                 Report(
                     $"Saved: {Path.GetFileName(item.Output)}",
-                    i + 1,
+                    skippedUnverified + i + 1,
                     prepared.Count);
             }
         }
@@ -1889,14 +2027,35 @@ public sealed class AudioWorkflow
 
         CleanupStage(stage);
 
-        Report(
-            $"Metadata restoration completed.",
-            prepared.Count,
-            prepared.Count);
+        ReportRestorationCompletion(
+            matches.Count,
+            restored,
+            skippedVerified,
+            skippedUnverified);
+        }
 
-        Report($"Newly restored MP3 files: {restored}");
-        Report($"Skipped verified MP3 files: {skipped}");
-    }
+        private void ReportRestorationCompletion(
+            int total,
+            int restored,
+            int skippedVerified,
+            int skippedUnverified)
+        {
+            Report(
+                "Metadata restoration completed.",
+                total,
+                total);
+
+            Report($"Total tracks: {total}");
+
+            Report(
+                $"Newly restored MP3 files: {restored}");
+
+            Report(
+                $"Skipped verified MP3 files: {skippedVerified}");
+
+            Report(
+                $"Skipped unverified MP3 files: {skippedUnverified}");
+        }
 
     // ============================================================
     // OUTPUT VERIFICATION

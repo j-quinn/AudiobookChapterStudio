@@ -10,5 +10,6 @@ public sealed record WorkflowSettings(
     int Bitrate,
     string FfmpegDirectory,
     bool Overwrite,
-    bool Resume = false
+    bool Resume = false,
+    bool VerifyExistingFiles = false
 );

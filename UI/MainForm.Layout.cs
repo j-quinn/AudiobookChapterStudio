@@ -14,7 +14,8 @@ public sealed partial class MainForm
             Dock = DockStyle.Fill,
             Padding = new Padding(20),
             ColumnCount = 3,
-            RowCount = 14
+            RowCount = 0,
+            GrowStyle = TableLayoutPanelGrowStyle.AddRows
         };
 
         layout.ColumnStyles.Add(
@@ -26,33 +27,31 @@ public sealed partial class MainForm
         layout.ColumnStyles.Add(
             new ColumnStyle(SizeType.Absolute, 110));
 
-        for (int i = 0; i < 10; i++)
+        // Allocate and configure rows sequentially.
+
+        int row = 0;
+
+        int NextRow(
+            SizeType sizeType = SizeType.Absolute,
+            float height = 38)
         {
+            layout.RowCount = row + 1;
+
             layout.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 38));
+                new RowStyle(sizeType, height));
+
+            return row++;
         }
-
-        layout.RowStyles.Add(
-            new RowStyle(SizeType.Percent, 100));
-
-        layout.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 28));
-
-        layout.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 24));
-
-        layout.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 45));
 
         operation.DropDownStyle =
             ComboBoxStyle.DropDownList;
 
         operation.Items.AddRange(new object[]
         {
-            "MP3 - FFmpeg (FDK AAC)",
-            "MP3 - FFmpeg (Native)",
-            "M4B - lossless stream copy",
-            "Restore existing MP3 metadata"
+        "MP3 - FFmpeg (FDK AAC)",
+        "MP3 - FFmpeg (Native)",
+        "M4B - lossless stream copy",
+        "Restore existing MP3 metadata"
         });
 
         operation.SelectedIndex = 0;
@@ -62,8 +61,8 @@ public sealed partial class MainForm
 
         bitrate.Items.AddRange(new object[]
         {
-            64, 80, 96, 112, 128,
-            160, 192, 224, 256, 320
+        64, 80, 96, 112, 128,
+        160, 192, 224, 256, 320
         });
 
         bitrate.SelectedItem = 128;
@@ -84,7 +83,7 @@ public sealed partial class MainForm
             layout,
             "Operation",
             operation,
-            0);
+            NextRow());
 
         inputLabel.Text = "Input M4B audiobook";
 
@@ -92,46 +91,46 @@ public sealed partial class MainForm
             layout,
             inputLabel,
             inputPath,
-            1,
+            NextRow(),
             BrowseInput);
 
         AddRow(
             layout,
             "Output directory",
             outputPath,
-            2,
+            NextRow(),
             () => BrowseFolder(outputPath));
 
         AddRow(
             layout,
             "Existing MP3 directory",
             mp3Path,
-            3,
+            NextRow(),
             () => BrowseFolder(mp3Path));
 
         AddRow(
             layout,
             "Book starting entries",
             bookStarts,
-            4);
+            NextRow());
 
         AddRow(
             layout,
             "Book titles",
             bookTitles,
-            5);
+            NextRow());
 
         AddRow(
             layout,
             "MP3 bitrate (kbps)",
             bitrate,
-            6);
+            NextRow());
 
         AddRow(
             layout,
             "FFmpeg bin directory",
             ffmpegPath,
-            7,
+            NextRow(),
             () => BrowseFolder(ffmpegPath));
 
         overwrite.Text =
@@ -143,7 +142,7 @@ public sealed partial class MainForm
             layout,
             "Output safety",
             overwrite,
-            8);
+            NextRow());
 
         resume.Text =
             "Resume interrupted processing";
@@ -154,7 +153,21 @@ public sealed partial class MainForm
             layout,
             "Resume",
             resume,
-            9);
+            NextRow());
+
+        verifyExisting.Text =
+            "Verify existing output files";
+
+        verifyExisting.Checked = false;
+        verifyExisting.Enabled = false;
+
+        AddRow(
+            layout,
+            "Verification",
+            verifyExisting,
+            NextRow());
+
+        // Processing log.
 
         log.Dock = DockStyle.Fill;
         log.ReadOnly = true;
@@ -162,8 +175,14 @@ public sealed partial class MainForm
         log.Font = new Font("Consolas", 10);
         log.BackColor = Color.White;
 
-        layout.Controls.Add(log, 0, 10);
+        layout.Controls.Add(
+            log,
+            0,
+            NextRow(SizeType.Percent, 100));
+
         layout.SetColumnSpan(log, 3);
+
+        // Status strip.
 
         var statusStrip = new StatusStrip
         {
@@ -182,13 +201,25 @@ public sealed partial class MainForm
 
         statusStrip.Items.Add(statusLabel);
 
-        layout.Controls.Add(statusStrip, 0, 11);
+        layout.Controls.Add(
+            statusStrip,
+            0,
+            NextRow(SizeType.Absolute, 28));
+
         layout.SetColumnSpan(statusStrip, 3);
+
+        // Progress bar.
 
         progress.Dock = DockStyle.Fill;
 
-        layout.Controls.Add(progress, 0, 12);
+        layout.Controls.Add(
+            progress,
+            0,
+            NextRow(SizeType.Absolute, 24));
+
         layout.SetColumnSpan(progress, 3);
+
+        // Command buttons.
 
         var buttons = new FlowLayoutPanel
         {
@@ -239,10 +270,27 @@ public sealed partial class MainForm
         buttons.Controls.Add(saveLogButton);
         buttons.Controls.Add(clearLogButton);
 
-        layout.Controls.Add(buttons, 0, 13);
+        foreach (Button button in buttons.Controls)
+        {
+            button.Height = 32;
+        }
+
+        layout.Controls.Add(
+            buttons,
+            0,
+            NextRow(SizeType.Absolute, 48));
+
         layout.SetColumnSpan(buttons, 3);
 
+        // Control dependency events.
+
         operation.SelectedIndexChanged += (_, _) =>
+            UpdateControls();
+
+        overwrite.CheckedChanged += (_, _) =>
+            UpdateControls();
+
+        resume.CheckedChanged += (_, _) =>
             UpdateControls();
 
         Controls.Add(layout);
@@ -318,6 +366,25 @@ public sealed partial class MainForm
         bitrate.Enabled =
             CurrentOperation == Operation.FdkMp3 ||
             CurrentOperation == Operation.FfmpegMp3;
+
+        // Overwrite and Resume are mutually exclusive.
+
+        if (overwrite.Checked)
+        {
+            resume.Checked = false;
+        }
+
+        resume.Enabled = !overwrite.Checked;
+
+        // Existing-file verification requires Resume.
+
+        if (!resume.Checked)
+        {
+            verifyExisting.Checked = false;
+        }
+
+        verifyExisting.Enabled =
+            resume.Checked && !overwrite.Checked;
     }
 
     private void BrowseInput()

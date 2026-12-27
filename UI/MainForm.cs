@@ -19,6 +19,7 @@ public sealed partial class MainForm : Form
 
     private readonly CheckBox overwrite = new();
     private readonly CheckBox resume = new();
+    private readonly CheckBox verifyExisting = new();
 
     private readonly RichTextBox log = new();
     private readonly ProgressBar progress = new();
@@ -50,6 +51,7 @@ public sealed partial class MainForm : Form
         Font = new Font("Segoe UI", 10);
 
         BuildInterface();
+        RestoreApplicationSettings();
         UpdateControls();
     }
 
@@ -70,5 +72,10 @@ public sealed partial class MainForm : Form
         }
 
         base.OnFormClosing(e);
+
+        if (!e.Cancel)
+        {
+            SaveApplicationSettings();
+        }
     }
 }
