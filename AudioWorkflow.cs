@@ -12,131 +12,6 @@ using System.Threading.Tasks;
 
 namespace AudiobookChapterStudio;
 
-public enum Operation
-{
-    FdkMp3,
-    FfmpegMp3,
-    M4b,
-    RestoreMetadata
-}
-
-public sealed record WorkflowSettings(
-    Operation Operation,
-    string Input,
-    string Output,
-    string Mp3Directory,
-    string BookStarts,
-    string BookTitles,
-    int Bitrate,
-    string FfmpegDirectory,
-    bool Overwrite,
-    bool Resume = false
-);
-
-public sealed record WorkflowProgress(
-    string Message,
-    int Completed = 0,
-    int Total = 0
-);
-
-public sealed record Chapter(
-    string Title,
-    decimal Start,
-    decimal End
-)
-{
-    public decimal Duration => End - Start;
-}
-
-public sealed record MediaInfo(
-    string Codec,
-    decimal Duration,
-    Dictionary<string, string> Tags,
-    List<Chapter> Chapters,
-    long? AudioBitrate = null,
-    string AudioProfile = ""
-);
-
-public sealed record ChapterJob(
-    int Book,
-    int Track,
-    int TrackTotal,
-    Chapter Chapter,
-    string Destination,
-    Dictionary<string, string> Tags
-);
-
-public sealed class ToolFailureException : InvalidOperationException
-{
-    public string Executable { get; }
-
-    public int ExitCode { get; }
-
-    public string StandardError { get; }
-
-    public ToolFailureException(
-        string executable,
-        int exitCode,
-        string standardError)
-        : base(
-            $"{Path.GetFileName(executable)} failed " +
-            $"with exit code {exitCode}." +
-            Environment.NewLine +
-            standardError)
-    {
-        Executable = executable;
-        ExitCode = exitCode;
-        StandardError = standardError;
-    }
-}
-
-public static class ToolLocator
-{
-    public static string? Find(
-        string executable,
-        string? directory = null)
-    {
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            string candidate = Path.Combine(
-                directory,
-                executable);
-
-            return File.Exists(candidate)
-                ? Path.GetFullPath(candidate)
-                : null;
-        }
-
-        var directories = new[]
-        {
-            AppContext.BaseDirectory
-        }.Concat(
-            (Environment.GetEnvironmentVariable("PATH") ?? "")
-                .Split(
-                    Path.PathSeparator,
-                    StringSplitOptions.RemoveEmptyEntries));
-
-        foreach (string folder in directories)
-        {
-            try
-            {
-                string candidate = Path.Combine(
-                    folder.Trim('"'),
-                    executable);
-
-                if (File.Exists(candidate))
-                    return Path.GetFullPath(candidate);
-            }
-            catch (ArgumentException)
-            {
-                // Ignore invalid PATH entries.
-            }
-        }
-
-        return null;
-    }
-}
-
 public sealed class AudioWorkflow
 {
     private readonly WorkflowSettings settings;
@@ -603,7 +478,8 @@ public sealed class AudioWorkflow
 
         Report($"Total tracks: {jobs.Count}");
 
-        ValidateOutputPaths(
+        OutputPathValidator.ValidateOutputPaths(
+            settings,
             jobs.Select(x => x.Destination));
 
         int existingCount = jobs.Count(
@@ -967,7 +843,7 @@ public sealed class AudioWorkflow
 
             string folder = Path.Combine(
                 settings.Output,
-                $"Book {b + 1} - {SafeName(bookTitle, 100)}");
+                $"Book {b + 1} - {FileNameHelper.SafeName(bookTitle, 100)}");
 
             int digits = Math.Max(
                 2,
@@ -1002,7 +878,7 @@ public sealed class AudioWorkflow
                         $"D{digits}",
                         Invariant) +
                     " - " +
-                    SafeName(title, 140) +
+                    FileNameHelper.SafeName(title, 140) +
                     extension;
 
                 var tags = new Dictionary<string, string>(
@@ -1733,8 +1609,8 @@ public sealed class AudioWorkflow
                 "Select valid M4B and MP3 directories.");
         }
 
-        if (IsInside(output, m4bRoot) ||
-            IsInside(output, mp3Root))
+        if (OutputPathValidator.IsInside(output, m4bRoot) ||
+            OutputPathValidator.IsInside(output, mp3Root))
         {
             throw new ArgumentException(
                 "The tagged output directory must be " +
@@ -1822,7 +1698,8 @@ public sealed class AudioWorkflow
             matches.Add((m4b, mp3, destination));
         }
 
-        ValidateOutputPaths(
+        OutputPathValidator.ValidateOutputPaths(
+            settings,
             matches.Select(x => x.Output),
             checkOriginalFile: false);
 
@@ -2326,108 +2203,6 @@ public sealed class AudioWorkflow
             args.Add(
                 $"{entry.Key}={entry.Value}");
         }
-    }
-
-    // ============================================================
-    // OUTPUT SAFETY
-    // ============================================================
-
-    private void ValidateOutputPaths(
-        IEnumerable<string> paths,
-        bool checkOriginalFile = true)
-    {
-        var seen = new HashSet<string>(
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (string path in paths)
-        {
-            string fullPath = Path.GetFullPath(path);
-
-            if (!seen.Add(fullPath))
-            {
-                throw new IOException(
-                    $"Duplicate output path: {path}");
-            }
-
-            if (checkOriginalFile &&
-                fullPath.Equals(
-                    Path.GetFullPath(settings.Input),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                throw new IOException(
-                    "Output would overwrite the original audiobook.");
-            }
-
-            if (Directory.Exists(fullPath))
-            {
-                throw new IOException(
-                    $"A directory occupies the output path: {path}");
-            }
-
-            if (File.Exists(fullPath) &&
-                !settings.Overwrite &&
-                !settings.Resume)
-            {
-                throw new IOException(
-                    $"Output already exists: {path}" +
-                    Environment.NewLine +
-                    "Enable resume to validate existing files, " +
-                    "or enable overwrite to replace them.");
-            }
-        }
-    }
-
-    private static bool IsInside(
-        string candidate,
-        string root)
-    {
-        string relative =
-            Path.GetRelativePath(root, candidate);
-
-        return relative == "." ||
-            (!Path.IsPathRooted(relative) &&
-             relative != ".." &&
-             !relative.StartsWith(
-                 ".." + Path.DirectorySeparatorChar,
-                 StringComparison.Ordinal));
-    }
-
-    // ============================================================
-    // FILE NAMING
-    // ============================================================
-
-    private static string SafeName(
-        string text,
-        int maxLength)
-    {
-        var invalid =
-            Path.GetInvalidFileNameChars();
-
-        string safe = new string(
-            text.Select(c =>
-                invalid.Contains(c) ? '_' : c)
-            .ToArray());
-
-        safe = safe.Trim().TrimEnd('.', ' ');
-
-        if (string.IsNullOrWhiteSpace(safe))
-        {
-            safe = "Untitled";
-        }
-
-        if (safe.Length > maxLength)
-        {
-            safe = safe[..maxLength];
-
-            if (char.IsHighSurrogate(safe[^1]))
-            {
-                safe = safe[..^1];
-            }
-
-            safe = safe.TrimEnd('.', ' ');
-        }
-
-        return safe;
     }
 
     // ============================================================
