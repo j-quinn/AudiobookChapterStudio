@@ -5,8 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,270 +19,10 @@ public sealed class AudioWorkflow
     private string ffmpeg = "";
     private string ffprobe = "";
 
-    private int recoveredTracks;
-
-    private int accessPointTracks;
-
-    private bool useUsacAccessPoints;
-
     public bool PreviewHasWarnings { get; private set; }
-
-    private const decimal AccessPointSeekMargin = 0.001m;
 
     private static readonly CultureInfo Invariant =
         CultureInfo.InvariantCulture;
-
-    private static readonly HashSet<string> ExcludedTags =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            "major_brand",
-            "minor_version",
-            "compatible_brands",
-            "encoder",
-            "encoding_tool",
-            "handler_name"
-        };
-
-    // ============================================================
-    // USAC ACCESS-POINT DISCOVERY
-    // ============================================================
-
-    private sealed record UsacPacket(
-        decimal Timestamp,
-        long Position,
-        int Size
-    );
-
-    private static bool IsXheAacProfile(
-        string profile)
-    {
-        return profile.Contains(
-                   "xHE-AAC",
-                   StringComparison.OrdinalIgnoreCase) ||
-               profile.Contains(
-                   "USAC",
-                   StringComparison.OrdinalIgnoreCase);
-    }
-
-    private async Task<List<UsacPacket>> ReadUsacPacketsAsync(
-        string interval,
-        CancellationToken token)
-    {
-        string json = await ExternalProcessRunner.RunAsync(
-            ffprobe,
-            new[]
-            {
-            "-v", "error",
-            "-select_streams", "a:0",
-            "-read_intervals", interval,
-            "-show_packets",
-            "-show_entries",
-            "packet=pts_time,pos,size",
-            "-of", "json",
-            settings.Input
-            },
-            token);
-
-        using var document =
-            JsonDocument.Parse(json);
-
-        var packets = new List<UsacPacket>();
-
-        if (!document.RootElement.TryGetProperty(
-            "packets", out var packetList))
-        {
-            return packets;
-        }
-
-        foreach (var packet in packetList.EnumerateArray())
-        {
-            token.ThrowIfCancellationRequested();
-
-            if (!packet.TryGetProperty(
-                    "pts_time", out var ptsValue) ||
-                !packet.TryGetProperty(
-                    "pos", out var posValue) ||
-                !packet.TryGetProperty(
-                    "size", out var sizeValue))
-            {
-                continue;
-            }
-
-            if (!decimal.TryParse(
-                    ptsValue.ToString(),
-                    NumberStyles.Float,
-                    Invariant,
-                    out decimal timestamp) ||
-                !long.TryParse(
-                    posValue.ToString(),
-                    NumberStyles.Integer,
-                    Invariant,
-                    out long position) ||
-                !int.TryParse(
-                    sizeValue.ToString(),
-                    NumberStyles.Integer,
-                    Invariant,
-                    out int size))
-            {
-                continue;
-            }
-
-            if (position < 0 || size <= 0)
-                continue;
-
-            packets.Add(new UsacPacket(
-                timestamp,
-                position,
-                size));
-        }
-
-        return packets;
-    }
-
-    private async Task<List<UsacPacket>>
-        DiscoverUsacAccessPointsAsync(
-            decimal chapterStart,
-            int searchSeconds,
-            CancellationToken token)
-    {
-        decimal scanStart = Math.Max(
-            0m,
-            chapterStart - searchSeconds);
-
-        string interval =
-            scanStart.ToString(Invariant) +
-            "%" +
-            chapterStart.ToString(Invariant);
-
-        Report(
-            $"Searching for USAC access points " +
-            $"within {searchSeconds} seconds...");
-
-        List<UsacPacket> packets =
-            await ReadUsacPacketsAsync(
-                interval,
-                token);
-
-        // Read the compressed packet headers in a background
-        // task so the application remains responsive.
-
-        List<UsacPacket> candidates = await Task.Run(() =>
-        {
-            var result = new List<UsacPacket>();
-
-            using var input = new FileStream(
-                settings.Input,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read);
-
-            foreach (UsacPacket packet in packets)
-            {
-                token.ThrowIfCancellationRequested();
-
-                // Leave enough room to seek slightly inside
-                // the selected packet before the chapter.
-
-                if (packet.Timestamp < 0 ||
-                    packet.Timestamp + AccessPointSeekMargin >=
-                        chapterStart)
-                {
-                    continue;
-                }
-
-                // Verify that the packet lies within
-                // the actual input file.
-
-                if (packet.Position >= input.Length ||
-                    packet.Size > input.Length - packet.Position)
-                {
-                    throw new InvalidDataException(
-                        $"Invalid audio packet position: " +
-                        $"{packet.Position}");
-                }
-
-                input.Seek(
-                    packet.Position,
-                    SeekOrigin.Begin);
-
-                int firstByte = input.ReadByte();
-
-                if (firstByte < 0)
-                {
-                    throw new EndOfStreamException(
-                        "Unexpected end of audio input.");
-                }
-
-                // The first bit of a raw USAC frame is
-                // the usacIndependencyFlag.
-
-                bool independent =
-                    (firstByte & 0x80) != 0;
-
-                if (independent)
-                {
-                    result.Add(packet);
-                }
-            }
-
-            return result
-                .OrderByDescending(x => x.Timestamp)
-                .ToList();
-
-        }, token);
-
-        Report(
-            $"Examined {packets.Count} audio packets. " +
-            $"Found {candidates.Count} candidate access points.");
-
-        return candidates;
-    }
-
-    private async Task<bool> VerifyUsacSeekAsync(
-        UsacPacket candidate,
-        decimal seekStart,
-        CancellationToken token)
-    {
-        string interval =
-            seekStart.ToString(Invariant) +
-            "%+0.1";
-
-        List<UsacPacket> packets =
-            await ReadUsacPacketsAsync(
-                interval,
-                token);
-
-        if (packets.Count == 0)
-        {
-            Report(
-                "Seek verification failed: no audio packets found.");
-
-            return false;
-        }
-
-        UsacPacket first = packets[0];
-
-        if (first.Position != candidate.Position)
-        {
-            Report(
-                "Seek verification failed: " +
-                "unexpected packet position.");
-
-            Report(
-                $"Expected position: {candidate.Position}");
-
-            Report(
-                $"Actual position: {first.Position}");
-
-            return false;
-        }
-
-        Report(
-            $"Packet seek verified at byte " +
-            $"{candidate.Position}.");
-
-        return true;
-    }
 
     private void ReportPreviewOutcome(
         int total,
@@ -432,12 +170,6 @@ public sealed class AudioWorkflow
                 "Existing-file verification requires Resume.");
         }
 
-        recoveredTracks = 0;
-
-        accessPointTracks = 0;
-
-        useUsacAccessPoints = false;
-
         ffprobe = ToolLocator.Find(
             "ffprobe.exe",
             settings.FfmpegDirectory)
@@ -457,6 +189,11 @@ public sealed class AudioWorkflow
             ffmpeg,
             ffprobe,
             settings,
+            message => Report(message));
+
+        var accessPointFinder = new UsacAccessPointFinder(
+            ffprobe,
+            settings.Input,
             message => Report(message));
 
         if (settings.Operation == Operation.RestoreMetadata)
@@ -505,12 +242,12 @@ public sealed class AudioWorkflow
                 ? "Unknown"
                 : source.AudioProfile));
 
-        useUsacAccessPoints =
+        bool useUsacAccessPoints =
             settings.Operation == Operation.FdkMp3 &&
             source.Codec.Equals(
                 "aac",
                 StringComparison.OrdinalIgnoreCase) &&
-            IsXheAacProfile(source.AudioProfile);
+            UsacAccessPointFinder.IsXheAacProfile(source.AudioProfile);
 
         if (useUsacAccessPoints)
         {
@@ -584,25 +321,15 @@ public sealed class AudioWorkflow
             settings.Operation == Operation.FdkMp3 ||
             settings.Operation == Operation.FfmpegMp3;
 
-        if (settings.Operation == Operation.FdkMp3)
-        {
-            if (!source.Codec.Equals(
-                "aac",
-                StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "The FDK AAC decoder requires AAC audio. " +
-                    "Select native FFmpeg conversion for " +
-                    "other audio codecs.");
-            }
+        var decoderPreflight = new DecoderPreflight(
+            ffmpeg,
+            settings,
+            message => Report(message));
 
-            await VerifyFdkDecoderAsync(token);
-        }
-
-        if (encodeMp3)
-        {
-            await DecoderPreflightAsync(token);
-        }
+        await decoderPreflight.VerifyAsync(
+            source,
+            encodeMp3,
+            token);
 
         string expectedCodec = encodeMp3
             ? "mp3"
@@ -611,6 +338,13 @@ public sealed class AudioWorkflow
         int? expectedBitrate = encodeMp3
             ? settings.Bitrate
             : null;
+
+        var converter = new ChapterConverter(
+            ffmpeg,
+            settings,
+            accessPointFinder,
+            useUsacAccessPoints,
+            message => Report(message));
 
         // Identify existing files that should be skipped.
         // Verify them only when requested.
@@ -682,7 +416,9 @@ public sealed class AudioWorkflow
             ReportChapterCompletion(
                 jobs.Count,
                 created,
-                skipped);
+                skipped,
+                converter.AccessPointTracks,
+                converter.RecoveredTracks);
 
             return;
         }
@@ -735,7 +471,7 @@ public sealed class AudioWorkflow
 
                 Directory.CreateDirectory(work);
 
-                string result = await ConvertWithRetryAsync(
+                string result = await converter.ConvertWithRetryAsync(
                     job,
                     work,
                     encodeMp3,
@@ -786,13 +522,17 @@ public sealed class AudioWorkflow
         ReportChapterCompletion(
             jobs.Count,
             created,
-            skipped);
+            skipped,
+            converter.AccessPointTracks,
+            converter.RecoveredTracks);
     }
 
     private void ReportChapterCompletion(
         int total,
         int created,
-        int skipped)
+        int skipped,
+        int accessPointTracks,
+        int recoveredTracks)
     {
         int skippedVerified =
             settings.VerifyExistingFiles ? skipped : 0;
@@ -824,495 +564,6 @@ public sealed class AudioWorkflow
     }
 
     // ============================================================
-    // FDK AAC DECODER PREFLIGHT
-    // ============================================================
-
-    private async Task VerifyFdkDecoderAsync(
-        CancellationToken token)
-    {
-        Report($"Checking FFmpeg build: {ffmpeg}");
-
-        string decoders = await ExternalProcessRunner.RunAsync(
-            ffmpeg,
-            new[]
-            {
-                "-hide_banner",
-                "-decoders"
-            },
-            token);
-
-        bool available = Regex.IsMatch(
-            decoders,
-            @"(?m)^\s*A\S*\s+libfdk_aac(?:\s|$)");
-
-        if (!available)
-        {
-            throw new InvalidOperationException(
-                "The selected FFmpeg build does not " +
-                "contain the libfdk_aac decoder. " +
-                "Select the FDK-enabled FFmpeg bin directory.");
-        }
-
-        Report(
-            "Fraunhofer FDK AAC decoder is available.");
-    }
-
-    private async Task DecoderPreflightAsync(
-        CancellationToken token)
-    {
-        Report(
-            settings.Operation == Operation.FdkMp3
-                ? "Testing FDK AAC decoder..."
-                : "Testing native FFmpeg decoder...");
-
-        var args = new List<string>
-        {
-            "-hide_banner",
-            "-nostdin",
-            "-v", "error",
-            "-xerror",
-            "-abort_on", "empty_output"
-        };
-
-        if (settings.Operation == Operation.FdkMp3)
-        {
-            args.AddRange(new[]
-            {
-                "-c:a", "libfdk_aac"
-            });
-        }
-
-        args.AddRange(new[]
-        {
-            "-i", settings.Input,
-            "-map", "0:a:0",
-            "-t", "60",
-            "-f", "null",
-            "-"
-        });
-
-        await ExternalProcessRunner.RunAsync(
-            ffmpeg,
-            args,
-            token);
-
-        Report("Audio decoder preflight passed.");
-    }
-
-    // ============================================================
-    // ACCESS-POINT-AWARE CHAPTER CONVERSION
-    // ============================================================
-
-    private async Task<string> ConvertWithRetryAsync(
-        ChapterJob job,
-        string work,
-        bool encodeMp3,
-        CancellationToken token)
-    {
-        string result = Path.Combine(
-            work,
-            encodeMp3
-                ? "result.mp3"
-                : "result.m4b");
-
-        // For non-xHE-AAC formats, stream copying,
-        // or a chapter beginning at zero,
-        // retain ordinary chapter seeking.
-
-        if (!useUsacAccessPoints ||
-            !encodeMp3 ||
-            job.Chapter.Start == 0m)
-        {
-            await CutChapterAsync(
-                job,
-                result,
-                encodeMp3,
-                job.Chapter.Start,
-                token);
-
-            return result;
-        }
-
-        var attemptedPositions = new HashSet<long>();
-
-        int attempt = 0;
-
-        bool retryRequired = false;
-
-        decimal previousScanStart =
-            job.Chapter.Start;
-
-        // Start with a small search interval.
-        // Expand only if suitable access points cannot
-        // be found or the decoder rejects them.
-
-        int[] searchIntervals =
-        {
-        5,
-        30,
-        120,
-        600
-    };
-
-        foreach (int searchSeconds in searchIntervals)
-        {
-            token.ThrowIfCancellationRequested();
-
-            decimal scanStart = Math.Max(
-                0m,
-                job.Chapter.Start - searchSeconds);
-
-            List<UsacPacket> candidates =
-                await DiscoverUsacAccessPointsAsync(
-                    job.Chapter.Start,
-                    searchSeconds,
-                    token);
-
-            // Prioritize the nearest independent packets.
-            // When expanding the interval, examine the
-            // newly included earlier portion.
-
-            List<UsacPacket> selected = candidates
-                .Where(x =>
-                    x.Timestamp < previousScanStart &&
-                    !attemptedPositions.Contains(x.Position))
-                .OrderByDescending(x => x.Timestamp)
-                .Take(6)
-                .ToList();
-
-            previousScanStart = scanStart;
-
-            foreach (UsacPacket candidate in selected)
-            {
-                token.ThrowIfCancellationRequested();
-
-                if (!attemptedPositions.Add(
-                        candidate.Position))
-                {
-                    continue;
-                }
-
-                decimal seekStart =
-                    candidate.Timestamp +
-                    AccessPointSeekMargin;
-
-                decimal preroll =
-                    job.Chapter.Start - seekStart;
-
-                if (preroll <= 0)
-                    continue;
-
-                attempt++;
-
-                Report("");
-
-                Report(
-                    $"USAC access-point attempt {attempt}");
-
-                Report(
-                    $"Access-point timestamp: " +
-                    $"{candidate.Timestamp:F6}s");
-
-                Report(
-                    $"Packet position: {candidate.Position}");
-
-                Report(
-                    $"Input seek: {seekStart:F6}s");
-
-                Report(
-                    $"Required preroll: {preroll:F6}s");
-
-                bool verified = await VerifyUsacSeekAsync(
-                    candidate,
-                    seekStart,
-                    token);
-
-                if (!verified)
-                {
-                    retryRequired = true;
-
-                    Report(
-                        "Skipping unverified access point.");
-
-                    continue;
-                }
-
-                string candidateResult = Path.Combine(
-                    work,
-                    $"result-access-{attempt:D2}.mp3");
-
-                try
-                {
-                    await CutChapterAsync(
-                        job,
-                        candidateResult,
-                        true,
-                        seekStart,
-                        token);
-
-                    accessPointTracks++;
-
-                    if (retryRequired)
-                    {
-                        recoveredTracks++;
-                    }
-
-                    Report(
-                        "USAC access-point conversion succeeded.");
-
-                    // RunAsync will perform the existing
-                    // codec, duration, bitrate and metadata
-                    // validation before saving this file.
-
-                    return candidateResult;
-                }
-                catch (ToolFailureException ex)
-                    when (IsFdkDecoderFailure(ex))
-                {
-                    token.ThrowIfCancellationRequested();
-
-                    retryRequired = true;
-
-                    Report(
-                        "FDK AAC rejected the selected access point.");
-
-                    Report(ex.Message);
-
-                    Report(
-                        "Searching for another access point...");
-                }
-            }
-
-            // The search has already reached the beginning
-            // of the audiobook.
-
-            if (scanStart == 0m)
-                break;
-        }
-
-        // ========================================================
-        // FALLBACK 1: DIRECT CHAPTER SEEK
-        // ========================================================
-
-        Report(
-            "No attempted USAC access point produced " +
-            "a successful conversion.");
-
-        Report("Trying direct chapter seeking...");
-
-        string directResult = Path.Combine(
-            work,
-            "result-direct-fallback.mp3");
-
-        try
-        {
-            await CutChapterAsync(
-                job,
-                directResult,
-                true,
-                job.Chapter.Start,
-                token);
-
-            recoveredTracks++;
-
-            Report(
-                "Direct seek fallback succeeded.");
-
-            return directResult;
-        }
-        catch (ToolFailureException ex)
-            when (IsFdkDecoderFailure(ex))
-        {
-            token.ThrowIfCancellationRequested();
-
-            Report(
-                "Direct seek fallback failed.");
-
-            Report(ex.Message);
-        }
-
-        // ========================================================
-        // FALLBACK 2: CONTINUOUS DECODE FROM FILE START
-        // ========================================================
-
-        // This is a last resort. It avoids relying on an
-        // independent decoder access point, but it may
-        // require decoding a large amount of preceding audio.
-
-        token.ThrowIfCancellationRequested();
-
-        Report(
-            "Attempting continuous decoding from the " +
-            "beginning of the audiobook.");
-
-        Report(
-            $"Required preroll: " +
-            $"{job.Chapter.Start:F6}s");
-
-        Report(
-            "This fallback may take considerable time.");
-
-        string continuousResult = Path.Combine(
-            work,
-            "result-continuous-fallback.mp3");
-
-        try
-        {
-            await CutChapterAsync(
-                job,
-                continuousResult,
-                true,
-                0m,
-                token);
-
-            recoveredTracks++;
-
-            Report(
-                "Continuous decoding fallback succeeded.");
-
-            return continuousResult;
-        }
-        catch (ToolFailureException ex)
-            when (IsFdkDecoderFailure(ex))
-        {
-            throw new InvalidOperationException(
-                $"All decoder recovery strategies failed " +
-                $"for book {job.Book}, track {job.Track}." +
-                Environment.NewLine +
-                Environment.NewLine +
-                ex.Message,
-                ex);
-        }
-    }
-
-    private static bool IsFdkDecoderFailure(
-        ToolFailureException exception)
-    {
-        string error = exception.StandardError;
-
-        bool mentionsFdk = error.Contains(
-            "libfdk_aac",
-            StringComparison.OrdinalIgnoreCase);
-
-        bool decoderFailure =
-            error.Contains(
-                "aacDecoder_DecodeFrame",
-                StringComparison.OrdinalIgnoreCase) ||
-            error.Contains(
-                "Error submitting packet to decoder",
-                StringComparison.OrdinalIgnoreCase) ||
-            error.Contains(
-                "Error processing packet in decoder",
-                StringComparison.OrdinalIgnoreCase);
-
-        return mentionsFdk && decoderFailure;
-    }
-
-    // ============================================================
-    // CHAPTER CONVERSION
-    // ============================================================
-
-    private async Task CutChapterAsync(
-        ChapterJob job,
-        string destination,
-        bool encodeMp3,
-        decimal seekStart,
-        CancellationToken token)
-    {
-        decimal preroll =
-            job.Chapter.Start - seekStart;
-
-        if (preroll < 0)
-        {
-            throw new ArgumentException(
-                "Decoder seek position is after the chapter start.");
-        }
-
-        var args = new List<string>
-        {
-            "-hide_banner",
-            "-nostdin",
-            "-v", "error",
-            "-xerror",
-            "-abort_on", "empty_output",
-            "-n",
-
-            // Input seek.
-            "-ss", seekStart.ToString(Invariant)
-        };
-
-        // Input decoder selection.
-        // Must be specified before the input file.
-
-        if (settings.Operation == Operation.FdkMp3)
-        {
-            args.AddRange(new[]
-            {
-                "-c:a", "libfdk_aac"
-            });
-        }
-
-        args.AddRange(new[]
-        {
-            "-i", settings.Input
-        });
-
-        // Output seek.
-        //
-        // If retrying, FFmpeg decodes the preceding audio
-        // and discards it before encoding the target chapter.
-
-        if (preroll > 0)
-        {
-            args.AddRange(new[]
-            {
-                "-ss", preroll.ToString(Invariant)
-            });
-        }
-
-        args.AddRange(new[]
-        {
-            "-t", job.Chapter.Duration.ToString(Invariant),
-            "-map", "0:a:0",
-            "-map_metadata", "-1",
-            "-map_chapters", "-1"
-        });
-
-        // Output encoder selection.
-
-        if (encodeMp3)
-        {
-            args.AddRange(new[]
-            {
-                "-c:a", "libmp3lame",
-                "-b:a", $"{settings.Bitrate}k",
-                "-id3v2_version", "3"
-            });
-        }
-        else
-        {
-            args.AddRange(new[]
-            {
-                "-c:a", "copy",
-                "-movflags", "+faststart"
-            });
-        }
-
-        AddTags(args, job.Tags);
-
-        args.AddRange(new[]
-        {
-            "-f", encodeMp3 ? "mp3" : "ipod",
-            destination
-        });
-
-        await ExternalProcessRunner.RunAsync(
-            ffmpeg,
-            args,
-            token);
-    }
-
-    // ============================================================
     // METADATA RESTORATION
     // ============================================================
 
@@ -1338,7 +589,7 @@ public sealed class AudioWorkflow
             "-id3v2_version", "3"
         };
 
-        AddTags(args, tags);
+        FfmpegMetadataArguments.AddTags(args, tags);
 
         args.AddRange(new[]
         {
@@ -1746,28 +997,6 @@ public sealed class AudioWorkflow
             Report(
                 $"Skipped unverified MP3 files: {skippedUnverified}");
         }
-
-    // ============================================================
-// METADATA ARGUMENTS
-// ============================================================
-    private static void AddTags(
-        List<string> args,
-        Dictionary<string, string> tags)
-    {
-        foreach (var entry in tags)
-        {
-            if (ExcludedTags.Contains(entry.Key) ||
-                string.IsNullOrEmpty(entry.Value))
-            {
-                continue;
-            }
-
-            args.Add("-metadata");
-
-            args.Add(
-                $"{entry.Key}={entry.Value}");
-        }
-    }
 
     // ============================================================
     // CLEANUP AND PROGRESS
