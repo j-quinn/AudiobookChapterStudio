@@ -433,9 +433,11 @@ public sealed partial class MainForm
             ShowNewFolderButton = true
         };
 
-        if (Directory.Exists(target.Text))
+        string currentPath = target.Text.Trim();
+
+        if (Directory.Exists(currentPath))
         {
-            dialog.SelectedPath = target.Text;
+            dialog.InitialDirectory = currentPath;
         }
 
         if (dialog.ShowDialog() == DialogResult.OK)

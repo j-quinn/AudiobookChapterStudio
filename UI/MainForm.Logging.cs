@@ -88,6 +88,10 @@ public sealed partial class MainForm
 
         log.Clear();
 
+        StopProgressAnimation();
+
+        statusLabel.Text = "Ready";
+
         UpdateLogButtons();
     }
 
