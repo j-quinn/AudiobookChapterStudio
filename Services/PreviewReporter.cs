@@ -8,21 +8,30 @@ internal static class PreviewReporter
         WorkflowSettings settings,
         int total,
         int existing,
-        Action<string> report)
+        Action<string> report,
+        int missingMp3Count = 0)
     {
         int missing = total - existing;
 
-        bool hasWarnings =
+        bool hasOutputConflicts =
             existing > 0 &&
             !settings.Resume &&
             !settings.Overwrite;
+
+        bool hasWarnings =
+            hasOutputConflicts ||
+            missingMp3Count > 0;
 
         report("");
         report("----- PREVIEW SUMMARY -----");
 
         report($"Total tracks: {total}");
         report($"Existing output files: {existing}");
-        report($"Missing output files: {missing}");
+        if (missingMp3Count > 0)
+        {
+            report(
+                $"Missing MP3 counterparts: {missingMp3Count}");
+        }
 
         report(
             $"Resume: " +
@@ -41,7 +50,7 @@ internal static class PreviewReporter
         report("");
         report("Expected outcome:");
 
-        if (hasWarnings)
+        if (hasOutputConflicts)
         {
             report(
                 "  Processing will be blocked.");
@@ -99,6 +108,13 @@ internal static class PreviewReporter
 
             report(
                 "  Existing output files are protected.");
+        }
+
+        if (missingMp3Count > 0)
+        {
+            report(
+                $"  Omit {missingMp3Count} original M4B chapters " +
+                "without corresponding MP3 inputs.");
         }
 
         report("");

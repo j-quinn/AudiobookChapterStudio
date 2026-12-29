@@ -18,6 +18,8 @@ internal sealed class MetadataRestorer
 
     private readonly IProgress<WorkflowProgress> progress;
 
+    internal int MissingMp3Count { get; private set; }
+
     internal MetadataRestorer(
         string ffmpeg,
         string ffprobe,
@@ -179,15 +181,66 @@ internal sealed class MetadataRestorer
             matches.Add((m4b, mp3, destination));
         }
 
+        if (matches.Count == 0)
+        {
+            throw new InvalidDataException(
+                "No matching M4B and MP3 file pairs were found.");
+        }
+
+        var matchedM4bs = new HashSet<string>(
+            matches.Select(x => x.M4b),
+            StringComparer.OrdinalIgnoreCase);
+
+        var unmatchedM4bs = m4bs
+            .Where(x => !matchedM4bs.Contains(x))
+            .OrderBy(
+                x => x,
+                StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        MissingMp3Count = unmatchedM4bs.Count;
+
         OutputPathValidator.ValidateOutputPaths(
             settings,
             matches.Select(x => x.Output),
             checkOriginalFile: false,
             allowExistingFiles: preview);
 
+        Report($"Original M4B chapters: {m4bs.Length}");
+
+        Report($"Existing MP3 input files: {mp3s.Length}");
+
         Report(
             $"Matched {matches.Count} MP3 files " +
             "to original M4B chapters.");
+
+        Report($"Missing MP3 counterparts: {MissingMp3Count}");
+
+        if (MissingMp3Count > 0)
+        {
+            Report("");
+
+            Report(
+                "WARNING: The following original M4B chapters " +
+                "have no corresponding MP3 input:");
+
+            foreach (string unmatched in unmatchedM4bs)
+            {
+                token.ThrowIfCancellationRequested();
+
+                Report(
+                    "  " +
+                    Path.GetRelativePath(
+                        m4bRoot,
+                        unmatched));
+            }
+
+            Report(
+                "Metadata restoration will continue " +
+                "for the matched files only.");
+
+            Report("");
+        }
 
         if (settings.Resume)
         {
@@ -210,18 +263,43 @@ internal sealed class MetadataRestorer
 
         if (preview)
         {
+            Report("");
+
+            Report($"Original M4B directory: {m4bRoot}");
+            Report($"Existing MP3 directory: {mp3Root}");
+            Report($"Output directory: {output}");
+
             foreach (var item in matches)
             {
+                token.ThrowIfCancellationRequested();
+
+                Report("");
+
                 Report(
-                    $"{Path.GetFileName(item.Mp3)} -> " +
-                    $"{Path.GetFileName(item.Output)}");
+                    "MP3 input:        " +
+                    Path.GetRelativePath(
+                        mp3Root,
+                        item.Mp3));
+
+                Report(
+                    "Metadata source:  " +
+                    Path.GetRelativePath(
+                        m4bRoot,
+                        item.M4b));
+
+                Report(
+                    "MP3 output:       " +
+                    Path.GetRelativePath(
+                        output,
+                        item.Output));
             }
 
             return PreviewReporter.Report(
                 settings,
                 matches.Count,
                 matches.Count(x => File.Exists(x.Output)),
-                message => Report(message));
+                message => Report(message),
+                MissingMp3Count);
         }
 
         // ========================================================
@@ -361,7 +439,7 @@ internal sealed class MetadataRestorer
                         $"Skipped verified file: " +
                         Path.GetFileName(item.Output),
                         skippedUnverified + i + 1,
-                        prepared.Count);
+                        matches.Count);
 
                     continue;
                 }
@@ -369,7 +447,7 @@ internal sealed class MetadataRestorer
                 Report(
                     $"Restoring {Path.GetFileName(item.Mp3)}",
                     skippedUnverified + i,
-                    prepared.Count);
+                    matches.Count);
 
                 string temporary = Path.Combine(
                     stage,
@@ -405,7 +483,7 @@ internal sealed class MetadataRestorer
                 Report(
                     $"Saved: {Path.GetFileName(item.Output)}",
                     skippedUnverified + i + 1,
-                    prepared.Count);
+                    matches.Count);
             }
         }
         catch
@@ -482,7 +560,9 @@ internal sealed class MetadataRestorer
         int skippedUnverified)
     {
         Report(
-            "Metadata restoration completed.",
+            MissingMp3Count > 0
+                ? "Metadata restoration completed with warnings."
+                : "Metadata restoration completed.",
             total,
             total);
 
@@ -496,6 +576,9 @@ internal sealed class MetadataRestorer
 
         Report(
             $"Skipped unverified MP3 files: {skippedUnverified}");
+
+        Report(
+            $"Missing MP3 counterparts: {MissingMp3Count}");
     }
 
     private void Report(

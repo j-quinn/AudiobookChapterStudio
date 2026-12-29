@@ -21,6 +21,8 @@ public sealed class AudioWorkflow
 
     public bool PreviewHasWarnings { get; private set; }
 
+    public int MissingMp3Count { get; private set; }
+
     private static readonly CultureInfo Invariant =
         CultureInfo.InvariantCulture;
 
@@ -52,6 +54,8 @@ public sealed class AudioWorkflow
         CancellationToken token)
     {
         PreviewHasWarnings = false;
+
+        MissingMp3Count = 0;
 
         if (settings.Overwrite && settings.Resume)
         {
@@ -104,6 +108,8 @@ public sealed class AudioWorkflow
                 await restorer.RestoreAsync(
                     preview,
                     token);
+
+            MissingMp3Count = restorer.MissingMp3Count;
 
             return;
         }

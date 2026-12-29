@@ -118,13 +118,23 @@ public sealed partial class MainForm
 
             if (preview)
             {
-                statusLabel.Text = workflow.PreviewHasWarnings
-                    ? "Preview completed. Existing output conflicts detected."
-                    : "Preview completed successfully. No files modified.";
+                if (workflow.MissingMp3Count > 0)
+                {
+                    statusLabel.Text =
+                        "Preview completed with warnings. See processing log.";
+                }
+                else
+                {
+                    statusLabel.Text = workflow.PreviewHasWarnings
+                        ? "Preview completed. Existing output conflicts detected."
+                        : "Preview completed successfully. No files modified.";
+                }
             }
             else
             {
-                statusLabel.Text = "Operation completed successfully.";
+                statusLabel.Text = workflow.MissingMp3Count > 0
+                    ? "Operation completed with warnings. Missing MP3 inputs."
+                    : "Operation completed successfully.";
             }
 
             progress.Value = preview ? 0 : 100;
