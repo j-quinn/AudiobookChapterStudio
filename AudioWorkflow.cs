@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,9 +13,6 @@ public sealed class AudioWorkflow
     private readonly WorkflowSettings settings;
 
     private readonly IProgress<WorkflowProgress> progress;
-
-    private string ffmpeg = "";
-    private string ffprobe = "";
 
     public bool PreviewHasWarnings { get; private set; }
 
@@ -69,11 +64,13 @@ public sealed class AudioWorkflow
                 "Existing-file verification requires Resume.");
         }
 
-        ffprobe = ToolLocator.Find(
+        string ffprobe = ToolLocator.Find(
             "ffprobe.exe",
             settings.FfmpegDirectory)
             ?? throw new FileNotFoundException(
                 "FFprobe was not found.");
+
+        string ffmpeg = "";
 
         if (!preview)
         {

@@ -344,9 +344,14 @@ public sealed partial class MainForm
 
         button.Click += (_, _) => browse();
 
-        layout.Controls.Add(button, 2, row);
+        button.Enabled = field.Enabled;
 
-        settingsControls.Add(button);
+        field.EnabledChanged += (_, _) =>
+        {
+            button.Enabled = field.Enabled;
+        };
+
+        layout.Controls.Add(button, 2, row);
     }
 
     private void UpdateControls()

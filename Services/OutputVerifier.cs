@@ -246,24 +246,17 @@ internal sealed class OutputVerifier
 
             report(ex.Message);
 
-            if (!settings.Overwrite)
-            {
-                throw new InvalidDataException(
-                    $"Existing output failed validation:" +
-                    Environment.NewLine +
-                    path +
-                    Environment.NewLine +
-                    Environment.NewLine +
-                    "The file has not been modified. " +
-                    "Enable overwrite to replace invalid files.",
-                    ex);
-            }
-
-            report(
-                "Overwrite enabled. " +
-                "This file will be regenerated.");
-
-            return false;
+            throw new InvalidDataException(
+                "Existing output failed validation:" +
+                Environment.NewLine +
+                path +
+                Environment.NewLine +
+                Environment.NewLine +
+                "The file has not been modified. " +
+                "Remove the invalid output and resume processing, " +
+                "or disable Resume and enable Overwrite " +
+                "to regenerate all output files.",
+                ex);
         }
     }
 
