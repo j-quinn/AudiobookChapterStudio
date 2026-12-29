@@ -2,11 +2,12 @@
 
 ### A case study in human-led, AI-assisted software development
 
-**Version:** 1.0.0 — Working Baseline  
-**Developer and Project Lead:** Jason Quinn  
-**AI Engineering Assistant:** ChatGPT  
-**Initial Development:** December 25–26, 2026  
-**Platform:** Windows  
+**Version:** 1.1.0 — Tested Release
+**Developer and Project Lead:** Jason Quinn
+**AI Engineering Assistant:** ChatGPT
+**Initial Development:** December 25–26, 2026
+**Refactoring and Release Preparation:** December 26–28, 2026
+**Platform:** Windows
 **Technology:** C#, .NET 9, Windows Forms, FFmpeg
 
 ---
@@ -281,6 +282,67 @@ Enhancements included:
 These improvements were driven by observations made while using and
 testing the application, rather than being specified entirely in advance.
 
+### Phase 7 — Refactoring and Release Engineering
+
+After establishing a working application, I identified maintainability
+as the next engineering priority.
+
+The original implementation concentrated most responsibilities in
+two large source files:
+
+- AudioWorkflow.cs: 2,559 lines.
+- MainForm.cs: 773 lines.
+
+I directed ChatGPT to develop an incremental refactoring strategy that
+would separate responsibilities while preserving previously validated
+application behavior.
+
+A Git tag established the original working baseline, v1.0.0.
+Subsequent development took place on a dedicated refactoring branch.
+
+The refactoring was divided into independently testable milestones:
+
+| Milestone | Responsibility |
+|---|---|
+| R1 | Establish the working baseline |
+| R2 | Extract models, infrastructure types and utilities |
+| R3 | Separate user interface responsibilities |
+| R4 | Extract external process execution and media probing |
+| R4.1 | Improve usability, resume performance and settings persistence |
+| R5 | Extract chapter planning and output verification |
+| R6 | Extract USAC discovery, chapter conversion and decoder preflight |
+| R7 | Extract metadata restoration and shared workflow utilities |
+| R8 | Architecture review, final cleanup and release acceptance |
+
+Each milestone was subject to compilation, manual regression testing,
+source control inspection and human approval before proceeding.
+
+Functional improvements identified during testing were generally
+committed separately from structural refactoring. This maintained a
+clear engineering history and reduced uncertainty when evaluating
+potential regressions.
+
+Additional requirements emerged from practical application use:
+
+- Optional existing-file verification to improve resume performance.
+- Mutually exclusive output safety controls.
+- Selective persistence of application settings.
+- Improved preview and error diagnostics.
+- Automatic user interface row allocation.
+- Partial metadata restoration with explicit warnings.
+- Accurate progress and completion reporting.
+- Improved folder browsing and command button layout.
+
+I continued to define requirements, approve architectural changes,
+integrate the proposed source code, execute testing, and determine
+whether each milestone met its acceptance criteria.
+
+ChatGPT supplied implementation proposals, source code, test procedures,
+diagnostic analysis and architectural recommendations.
+
+The resulting version 1.1.0 represents both a functional enhancement
+and a substantial improvement in software maintainability.
+
 ---
 
 ## Technical Architecture
@@ -303,50 +365,154 @@ testing the application, rather than being specified entirely in advance.
 
 ### Application Structure
 
-| Source file | Responsibility |
+Version 1.1.0 separates application responsibilities into dedicated
+source files organized by architectural function.
+
+| Directory or file | Responsibility |
 |---|---|
 | `Program.cs` | Application initialization |
-| `MainForm.cs` | User interface, settings, progress, logging, and cancellation |
-| `AudioWorkflow.cs` | Audio processing, chapter planning, metadata, validation, and decoder recovery |
+| `AudioWorkflow.cs` | Operation coordination |
+| `UI/` | User interface, execution, logging and settings integration |
+| `Models/` | Application settings, media information and workflow data |
+| `Services/` | Chapter planning, conversion, verification and metadata restoration |
+| `Infrastructure/` | External process execution, tool discovery and settings persistence |
+| `Utilities/` | Filename handling, output safety, metadata arguments and cleanup |
 
-The user interface and audio-processing workflow are separated so that
-media processing logic does not need to be embedded directly in the
-Windows Forms event handlers.
+### Source Code Organization
+
+```text
+AudiobookChapterStudio/
+├── Program.cs
+├── AudioWorkflow.cs
+├── Infrastructure/
+│   ├── ExternalProcessRunner.cs
+│   ├── SettingsStore.cs
+│   ├── ToolFailureException.cs
+│   └── ToolLocator.cs
+├── Models/
+│   ├── ApplicationSettings.cs
+│   ├── Chapter.cs
+│   ├── ChapterJob.cs
+│   ├── MediaInfo.cs
+│   ├── Operation.cs
+│   ├── UsacPacket.cs
+│   ├── WorkflowProgress.cs
+│   └── WorkflowSettings.cs
+├── Services/
+│   ├── ChapterConverter.cs
+│   ├── ChapterPlanner.cs
+│   ├── DecoderPreflight.cs
+│   ├── MediaProbe.cs
+│   ├── MetadataRestorer.cs
+│   ├── OutputVerifier.cs
+│   ├── PreviewReporter.cs
+│   └── UsacAccessPointFinder.cs
+├── UI/
+│   ├── MainForm.cs
+│   ├── MainForm.Execution.cs
+│   ├── MainForm.Layout.cs
+│   ├── MainForm.Logging.cs
+│   └── MainForm.Settings.cs
+└── Utilities/
+    ├── FfmpegMetadataArguments.cs
+    ├── FileNameHelper.cs
+    ├── OutputPathValidator.cs
+    └── WorkingDirectoryCleanup.cs
+```
+
+### Architectural Dependencies
+
+```mermaid
+flowchart TD
+    UI[Windows Forms UI] --> WORKFLOW[AudioWorkflow]
+
+    WORKFLOW --> PLANNER[ChapterPlanner]
+    WORKFLOW --> PREFLIGHT[DecoderPreflight]
+    WORKFLOW --> CONVERTER[ChapterConverter]
+    WORKFLOW --> RESTORER[MetadataRestorer]
+    WORKFLOW --> REPORTER[PreviewReporter]
+    WORKFLOW --> VERIFIER[OutputVerifier]
+
+    CONVERTER --> USAC[UsacAccessPointFinder]
+    RESTORER --> VERIFIER
+    RESTORER --> REPORTER
+
+    VERIFIER --> PROBE[MediaProbe]
+    WORKFLOW --> PROBE
+    RESTORER --> PROBE
+
+    PROBE --> PROCESS[ExternalProcessRunner]
+    PREFLIGHT --> PROCESS
+    CONVERTER --> PROCESS
+    USAC --> PROCESS
+    RESTORER --> PROCESS
+    VERIFIER --> PROCESS
+
+    PROCESS --> TOOLS[FFmpeg and FFprobe]
+    UI --> SETTINGS[SettingsStore]
+```
+
+The application remains a single Windows Forms project. Additional class
+libraries and a dependency injection framework were not considered
+necessary for the current application scope.
+
+### Refactoring Results
+
+| Measurement | v1.0.0 | v1.1.0 |
+|---|---:|---:|
+| C# source files | 3 | 31 |
+| Total C# source lines | 3,343 | 4,398 |
+| AudioWorkflow.cs | 2,559 | 490 |
+| MainForm.cs | 773 | 81 |
+| Largest C# source file | 2,559 | 595 |
+
+The primary workflow file was reduced by approximately 80.9 percent.
+
+The largest source file was reduced by approximately 76.7 percent.
+The increase in total source lines reflects new functionality and the
+additional structure required to separate responsibilities.
+
+These measurements include comments and blank lines and exclude
+generated build artifacts.
+
+The objective was not to minimize the total number of source lines,
+but to improve maintainability, isolate responsibilities and provide
+a more suitable foundation for future testing and development.
 
 ### Chapter Processing Workflow
 
 ```mermaid
 flowchart TD
-    A[Select input audiobook] --> B[Read embedded metadata]
-    B --> C[Build chapter and output plan]
-    C --> D{Preview only?}
+    A[Select audiobook and output] --> B[Probe media metadata]
+    B --> C[Create chapter plan]
+    C --> D{Preview?}
 
-    D -- Yes --> E[Display expected processing outcome]
+    D -- Yes --> E[Report expected outcome]
+    D -- No --> F[Validate output paths]
+    F --> G[Decoder preflight]
+    G --> H{Existing output?}
 
-    D -- No --> F[Validate existing output files]
-    F --> G{Existing file verified?}
+    H -- No --> K[Convert chapter]
+    H -- Yes --> I{Resume enabled?}
 
-    G -- Yes --> H[Skip existing file]
-    G -- No or missing --> I{Audio processing method}
+    I -- No --> J{Overwrite enabled?}
+    J -- Yes --> K
+    J -- No --> STOP[Stop and report conflict]
 
-    I -- Stream copy --> J[Extract compressed audio]
-    I -- Standard MP3 conversion --> K[Decode and encode chapter]
-    I -- xHE-AAC --> L[Discover USAC access point]
+    I -- Yes --> V{Verification enabled?}
+    V -- No --> S[Skip existing output]
+    V -- Yes --> W[Validate existing output]
+    W --> X{Valid?}
+    X -- Yes --> S
+    X -- No --> STOP
 
-    L --> M[Verify packet position]
-    M --> N[Decode with short preroll]
-    N --> O[Encode target chapter]
+    K --> L[Verify generated output]
+    L --> M{Valid?}
+    M -- Yes --> N[Save completed output]
+    M -- No --> R[Stop and retain recovery files]
 
-    J --> P[Validate output]
-    K --> P
-    O --> P
-
-    P --> Q{Validation successful?}
-    Q -- Yes --> R[Save completed output]
-    Q -- No --> S[Stop and retain recovery information]
-
-    H --> T[Next chapter]
-    R --> T
+    S --> T[Next chapter]
+    N --> T
 ```
 
 ---
@@ -393,6 +559,7 @@ create a large intermediate lossless audio file during normal operation.
 - Automatic detection of multi-book collections.
 - Manual book starting entries and book titles.
 - Independent track numbering within each book.
+- USAC access-point-aware seeking and decoder recovery.
 
 ### Metadata
 
@@ -402,7 +569,10 @@ create a large intermediate lossless audio file during normal operation.
 - Track numbers and track totals.
 - Author and album artist information.
 - Narrator/composer information when present in the source metadata.
-- Metadata restoration from corresponding M4B chapter files.
+- Metadata restoration from corresponding M4B chapter files without
+  re-encoding MP3 audio.
+- Partial metadata restoration when corresponding MP3 files are missing,
+  with explicit warnings.
 - ID3 metadata for MP3 output.
 
 Not every M4B metadata atom has a direct equivalent in MP3 metadata.
@@ -410,15 +580,17 @@ Available metadata preservation depends on format compatibility.
 
 ### Reliability
 
-- Preview mode.
+- Preview mode with expected outcome summaries.
+- Non-modal reporting of anticipated output conflicts during Preview.
 - Existing file protection.
 - Explicit overwrite confirmation.
-- Resume interrupted processing.
-- Existing MP3 decoding integrity checks.
-- Codec verification.
-- Duration verification.
+- Mutually exclusive Overwrite and Resume settings.
+- Resume without verification for improved performance.
+- Optional existing-file verification.
+- Existing MP3 decoding integrity checks during verified Resume.
+- Codec and duration verification for generated outputs.
 - Bitrate verification for applicable MP3 conversions.
-- Required metadata verification.
+- Required title, album and track metadata verification.
 - Strict FFmpeg error handling.
 - Cancellation support.
 - Temporary recovery file retention following processing failures.
@@ -427,13 +599,29 @@ Available metadata preservation depends on format compatibility.
 
 - Graphical input and output selection.
 - FFmpeg installation directory selection.
+- Automatically allocated interface layout rows.
 - Processing progress indicator.
 - Status messages.
 - Detailed processing log.
-- Preview outcome summary.
+- Preview outcome and completion summaries.
 - Save Log functionality.
-- Clear Log with confirmation.
+- Clear Log with confirmation and progress reset.
 - Timestamped operation history.
+
+### Application Settings
+
+The following settings are preserved between normal application sessions:
+
+- Selected operation.
+- Input location.
+- Output directory.
+- MP3 bitrate.
+- FFmpeg bin directory.
+
+Settings are stored locally for the current Windows user:
+
+```text
+%LOCALAPPDATA%\AudiobookChapterStudio\settings.json
 
 ---
 
@@ -505,23 +693,53 @@ compatibility across all audiobook files.
 | Clear Log | Passed |
 | Complete 433-track conversion | Passed |
 
+### Version 1.1.0 Release Acceptance
+
+The release candidate, commit `32b7d50`, completed manual release
+acceptance testing on December 28, 2026.
+
+| Acceptance category | Result |
+|---|---|
+| Release compilation and application startup | Passed |
+| Complete 433-track xHE-AAC conversion | Passed |
+| Unverified Resume | Passed |
+| Verified Resume and MP3 decoding integrity | Passed |
+| Regeneration of missing chapter outputs | Passed |
+| Native FFmpeg MP3 conversion | Passed |
+| M4B lossless stream copying | Passed |
+| Manual book boundaries and titles | Passed |
+| Restoration of deliberately removed MP3 metadata | Passed |
+| Partial metadata matching and warnings | Passed |
+| Invalid existing-output protection | Passed |
+| Locked destination recovery | Passed |
+| Preview and overwrite safety | Passed |
+| User interface and cancellation | Passed |
+| Selective settings persistence | Passed |
+| Malformed settings recovery | Passed |
+| Repository integrity | Passed |
+
+The complete acceptance procedure was executed by the project lead.
+
+The earlier access-point conversion measurements remain evidence of
+the original technical investigation. They should not be interpreted
+as newly measured performance statistics for version 1.1.0.
+
 ### Outstanding Validation
 
-The following areas require additional testing:
+The following areas remain candidates for future development and testing:
 
 - Detailed audio alignment and chapter-boundary listening checks.
 - Additional audiobook titles and encoding profiles.
 - Malformed and incomplete chapter metadata.
-- Additional combinations of overwrite and resume settings.
 - Unusual sample rates and channel configurations.
 - Compatibility across other FFmpeg builds.
-- Automated regression testing.
+- Automated unit and integration testing.
 
-Duration, metadata, and decoding integrity validation do not independently
+Duration, metadata and decoding integrity validation do not independently
 prove that an output file contains the exact intended audio content.
 
-Version 1.0.0 represents a working development baseline rather than a
-claim of exhaustive production readiness.
+Version 1.1.0 is a manually tested release, not a claim of exhaustive
+production readiness or universal audiobook compatibility.
 
 ---
 
@@ -668,21 +886,28 @@ alternatives.
 
 ## Project Status
 
-**Version 1.0.0 — Working Baseline**
+**Version 1.1.0 — Tested Release**
 
-The initial application objectives have been achieved in the primary
-integration test.
+The initial application objectives and subsequent refactoring objectives
+have been achieved and accepted by the project lead.
+
+| Release | Description |
+|---|---|
+| v1.0.0 | Original working baseline |
+| v1.1.0 | Refactored architecture, performance improvements and usability enhancements |
 
 Future development may include:
 
-- Broader audio-format compatibility testing.
 - Automated unit and integration tests.
-- Persistent application settings.
+- Broader audio-format compatibility testing.
 - Batch processing of multiple audiobook files.
 - Additional output formats.
 - Installer development.
 - Further user interface refinements.
 - Additional audio integrity and alignment validation.
+
+The application source is maintained in Git, with milestone tags providing
+permanent references to tested versions.
 
 ---
 
