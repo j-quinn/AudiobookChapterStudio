@@ -2,13 +2,15 @@
 
 ### A case study in human-led, AI-assisted software development
 
-**Version:** 1.1.0 — Tested Release
-**Developer and Project Lead:** Jason Quinn
-**AI Engineering Assistant:** ChatGPT
-**Initial Development:** December 25–26, 2026
-**Refactoring and Release Preparation:** December 26–28, 2026
-**Platform:** Windows
-**Technology:** C#, .NET 9, Windows Forms, FFmpeg
+| Project Information | Details |
+|---|---|
+| Version | 1.1.0 — Tested Release |
+| Developer and Project Lead | Jason Quinn |
+| AI Engineering Assistant | ChatGPT |
+| Initial Development | December 25–26, 2026 |
+| Refactoring and Release Preparation | December 26–28, 2026 |
+| Platform | Windows |
+| Technology | C#, .NET 9, Windows Forms, FFmpeg |
 
 ---
 
@@ -622,6 +624,7 @@ Settings are stored locally for the current Windows user:
 
 ```text
 %LOCALAPPDATA%\AudiobookChapterStudio\settings.json
+```
 
 ---
 
